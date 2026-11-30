@@ -826,12 +826,14 @@ static class Chats
         _ => (state, Theme.Muted),
     };
 
-    // The chat's window brought forward if one is already attached to it (opened by the widget or by hand); otherwise
-    // a tab in the open DW Terminal window (DW Terminal brings it forward if it's already there; the tab closes when you
-    // detach), or without DW Terminal a new PowerShell window that stays open after you detach. Through cmd, not
-    // `--open claude attach`: DW Terminal adds --session-id to a claude it starts itself.
+    // In WOW Claude Terminal when it's installed: its one window shows the chat (a second launch hands it over).
+    // Otherwise the chat's window brought forward if one is already attached to it (opened by the widget or by hand);
+    // otherwise a tab in the open DW Terminal window (DW Terminal brings it forward if it's already there; the tab closes
+    // when you detach), or without DW Terminal a new PowerShell window that stays open after you detach. Through cmd,
+    // not `--open claude attach`: DW Terminal adds --session-id to a claude it starts itself.
     public static void Open(Chat c)
     {
+        if (File.Exists(WowTerminal)) { Process.Start(new ProcessStartInfo(WowTerminal, $"--chat {c.Id}") { UseShellExecute = true }); return; }
         if (AttachedWindow(c.Id) is not 0 and var window) { Native.Focus(window); return; }
         bool dw = File.Exists(DwTerminal);
         Process.Start(new ProcessStartInfo(dw ? DwTerminal : "powershell.exe",
@@ -841,6 +843,8 @@ static class Chats
 
     static readonly string DwTerminal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Programs", "DW Terminal", "dw-terminal.exe");
+    static readonly string WowTerminal = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Programs", "WOW Claude Terminal", "wow-claude-terminal.exe");
 
     // The window of a running `claude attach <id>`, or 0. A window whose claude has exited doesn't count: it shows a prompt, not the chat.
     // shortcut: a Windows Terminal window with several tabs comes forward on whichever tab is showing; the widget opens one window per chat.
