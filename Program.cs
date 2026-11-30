@@ -827,14 +827,15 @@ static class Chats
     };
 
     // The chat's window brought forward if one is already attached to it (opened by the widget or by hand); otherwise
-    // a new DW Terminal window (plain PowerShell when it isn't installed) in the chat's folder, attached to the chat, which
-    // stays open after you detach. PowerShell inside DW Terminal too: it adds --session-id to a claude it starts itself.
+    // a tab in the open DW Terminal window (DW Terminal brings it forward if it's already there; the tab closes when you
+    // detach), or without DW Terminal a new PowerShell window that stays open after you detach. Through cmd, not
+    // `--open claude attach`: DW Terminal adds --session-id to a claude it starts itself.
     public static void Open(Chat c)
     {
         if (AttachedWindow(c.Id) is not 0 and var window) { Native.Focus(window); return; }
-        var args = $"-NoLogo -NoExit -Command claude attach {c.Id}";
         bool dw = File.Exists(DwTerminal);
-        Process.Start(new ProcessStartInfo(dw ? DwTerminal : "powershell.exe", dw ? "powershell.exe " + args : args)
+        Process.Start(new ProcessStartInfo(dw ? DwTerminal : "powershell.exe",
+            dw ? $"--open cmd.exe /c claude attach {c.Id}" : $"-NoLogo -NoExit -Command claude attach {c.Id}")
             { UseShellExecute = true, WorkingDirectory = Directory.Exists(c.Cwd) ? c.Cwd : "" });
     }
 
@@ -2024,8 +2025,8 @@ static class Native
         finally { CloseHandle(process); }
     }
 
-    // The window a console process shows in: its console window, in Windows Terminal the terminal window that owns its
-    // pseudo-console window, in DW Terminal (a hidden pseudo-console with no owner) the window of a parent process.
+    // The window a console process shows in: its console window, or in Windows Terminal the terminal window that owns its
+    // pseudo-console window. 0 for a hidden one (DW Terminal's): `dw-terminal --open` finds that tab itself.
     // Borrows the process's console for a moment (the widget has none of its own). 0 if it can't.
     public static nint ConsoleWindowOf(int pid)
     {
@@ -2034,30 +2035,7 @@ static class Native
         FreeConsole();
         if (console == 0) return 0;
         nint root = GetAncestor(console, 3) is not 0 and var owner ? owner : console; // GA_ROOTOWNER
-        return IsWindowVisible(root) ? root : HostWindowOf(pid);
-    }
-
-    // The first window up the parent chain (claude -> powershell -> dw-terminal), or 0.
-    static nint HostWindowOf(int pid)
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            pid = ParentOf(pid);
-            if (pid <= 0) return 0;
-            try { using var p = Process.GetProcessById(pid); if (p.MainWindowHandle != 0) return p.MainWindowHandle; }
-            catch (ArgumentException) { return 0; } // the parent has exited
-        }
-        return 0;
-    }
-
-    // ProcessBasicInformation: six pointer-sized fields, the parent's id last. 0 if it can't.
-    public static int ParentOf(int pid)
-    {
-        nint process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-        if (process == 0) return 0;
-        nint info = Marshal.AllocHGlobal(6 * IntPtr.Size);
-        try { return NtQueryInformationProcess(process, 0, info, 6 * IntPtr.Size, out _) == 0 ? (int)Marshal.ReadIntPtr(info, 5 * IntPtr.Size) : 0; }
-        finally { Marshal.FreeHGlobal(info); CloseHandle(process); }
+        return IsWindowVisible(root) ? root : 0;
     }
 
     // Allowed because the widget was just clicked, so it's the foreground window handing over.
@@ -2146,10 +2124,7 @@ static class SelfTest
         Check(Chats.IsAttach("\"C:\\u\\.local\\bin\\claude.exe\" attach 35be1a30", "35be1a30") && Chats.IsAttach("claude attach 35be1a30 --x", "35be1a30")
             && !Chats.IsAttach("claude attach 35be1a301", "35be1a30") && !Chats.IsAttach("claude --bg attach-it 35be1a30", "35be1a30"),
             "finds the window attached to exactly this chat");
-        Check(Native.CommandLine(Environment.ProcessId)?.Contains("--selftest") == true, "reads a process's command line");
-        using (var child = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit") { UseShellExecute = false, CreateNoWindow = true })!)
-            Check(Native.ParentOf(child.Id) == Environment.ProcessId, "reads a process's parent, to find DW Terminal's window");
-        Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "sounds", "explode.wav")), "our own splat ships in sounds\\");
+        Check(Native.CommandLine(Environment.ProcessId)?.Contains("--selftest") == true, "reads a process's command line");        Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "sounds", "explode.wav")), "our own splat ships in sounds\\");
         var (su, sc, sid, sline) = StatusLine.Parse("""{"session_id":"abc-1","model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":41.5},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":1},"seven_day":{"used_percentage":35.4,"resets_at":2}}}""");
         Check(sline == "Opus 5.5 · ctx 42% · 5h 15% · 7d 35%" && su?["rate_limits"] != null && sc?["used_percentage"]?.GetValue<double>() == 41.5 && sid == "abc-1",
             "the built-in status line does statusline.js's job");
