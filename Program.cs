@@ -996,7 +996,7 @@ sealed class WidgetForm : Form
         if (clicks.Count == 4) Say(Sound.Voice.Annoyed);
         if (clicks.Count < 8) return false;
         clicks.Clear();
-        Confetti.Pop(Bounds, S, gore: true);
+        Confetti.Pop(Bounds, S, Confetti.Style.Gore);
         Say(Sound.Voice.Explode);
         Hide();
         var back = new System.Windows.Forms.Timer { Interval = 2000 };
@@ -1234,6 +1234,8 @@ sealed class WidgetForm : Form
         var getExtras = new ToolStripMenuItem("Get Warcraft sounds && cursor…", null, (_, _) => OfferWarcraftExtras()); // &&: a single & would mark a shortcut key and vanish
         menuRefreshers.Add(() => (getExtras.Enabled, getExtras.Text) = Sound.HasExtras
             ? (false, "Warcraft sounds && cursor: installed") : (true, "Get Warcraft sounds && cursor…"));
+        var confetti = Toggle("Confetti", () => settings.ConfettiOn, v => settings.ConfettiOn = v);
+        menuRefreshers.Add(() => confetti.Text = Theme.Warcraft ? "Level-up glow" : "Confetti");
         var toggle = new ToolStripMenuItem("Hide to tray", null, (_, _) => ToggleVisible());
 
         var menu = new ContextMenuStrip();
@@ -1258,7 +1260,7 @@ sealed class WidgetForm : Form
                 Toggle("Sound", () => settings.SoundOn, v => settings.SoundOn = v),
                 soundFile,
                 volume,
-                Toggle("Confetti", () => settings.ConfettiOn, v => settings.ConfettiOn = v),
+                confetti,
                 new ToolStripSeparator(),
                 Toggle("On 5-hour reset", () => settings.CelebrateSession, v => settings.CelebrateSession = v),
                 Toggle("On weekly reset", () => settings.CelebrateWeek, v => settings.CelebrateWeek = v),
@@ -1357,7 +1359,7 @@ sealed class WidgetForm : Form
         {
             var area = Screen.FromControl(this).WorkingArea;
             var spawn = Visible ? Bounds : new Rectangle(area.Right - (int)(160 * S), area.Bottom - (int)(20 * S), (int)(140 * S), (int)(20 * S));
-            Confetti.Pop(spawn, S);
+            Confetti.Pop(spawn, S, Theme.Warcraft ? Confetti.Style.LevelUp : Confetti.Style.Confetti); // WoW's golden level-up, or confetti
         }
         if (!settings.SoundOn) return;
         // Quest complete for the week, level up for 5 hours (or an orc's war cry); without those, or with a file of your own, that one.
@@ -1884,58 +1886,102 @@ sealed class NewChatForm : Form
     }
 }
 
-// A click-through, see-through window that shoots a small confetti burst from a point, then closes itself.
+// A click-through, see-through window over the card for a moment, closing itself when done: confetti in the plain look,
+// the golden level-up glow in the Warcraft look, or the click-spam burst. A layered window with per-pixel alpha, so glows
+// and soft edges blend with whatever is behind it.
 sealed class Confetti : Form
 {
-    sealed class Piece { public float X, Y, Vx, Vy, Angle, Spin, Size; public required Color Color; public bool Round; }
+    public enum Style { Confetti, LevelUp, Gore }
 
-    const int Frames = 100; // ~1.6 s at 60 fps
+    sealed class Piece
+    {
+        public float X, Y, Vx, Vy, Angle, Spin, Size, Length, Phase;
+        public required Color Color;
+        public bool Round, Spark; // Spark: one of the level-up's twinkling stars
+        public int Born, Life;
+    }
+
+    readonly Style style;
+    readonly int frames; // at ~60 a second
     readonly List<Piece> pieces = [];
     readonly System.Windows.Forms.Timer timer = new() { Interval = 16 };
     readonly float scale;
+    readonly RectangleF source; // the card (or the strip by the tray), in this window's pixels
     int frame;
 
-    // gore: the click-spam burst, blood and chunks flying every way instead of a party fan.
-    public static void Pop(Rectangle spawn, float scale, bool gore = false) => new Confetti(spawn, scale, gore).Show();
+    public static void Pop(Rectangle spawn, float scale, Style style) { var c = new Confetti(spawn, scale, style); c.Show(); c.Render(); }
 
-    Confetti(Rectangle spawn, float scale, bool gore)
+    Confetti(Rectangle spawn, float scale, Style style)
     {
-        this.scale = scale;
+        (this.scale, this.style) = (scale, style);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
         TopMost = true;
-        DoubleBuffered = true;
-        BackColor = TransparencyKey = Color.Magenta; // magenta pixels become see-through
-        // Room around the spawn area for pieces to fly up and flutter down.
-        float room = gore ? 1.8f : 1;
-        Bounds = Rectangle.FromLTRB(spawn.Left - (int)(120 * room * scale), spawn.Top - (int)(220 * room * scale),
-            spawn.Right + (int)(120 * room * scale), spawn.Bottom + (int)(100 * room * scale));
-        float left = spawn.Left - Left, top = spawn.Top - Top;
+        // Room around the card: confetti flies up and flutters down, the burst goes every way, the level-up rises.
+        var (side, up, down) = style switch { Style.Gore => (216f, 396f, 180f), Style.LevelUp => (40f, 300f, 24f), _ => (120f, 220f, 100f) };
+        Bounds = Rectangle.FromLTRB(spawn.Left - (int)(side * scale), spawn.Top - (int)(up * scale), spawn.Right + (int)(side * scale), spawn.Bottom + (int)(down * scale));
+        source = new RectangleF(spawn.Left - Left, spawn.Top - Top, spawn.Width, spawn.Height);
+        frames = style == Style.LevelUp ? 150 : 100;
+        if (style != Style.LevelUp) Burst();
+        timer.Tick += (_, _) => { if (++frame > frames) Close(); else { Step(); Render(); } };
+        timer.Start();
+    }
 
+    // Confetti: an upward fan of paper strips and dots. The burst: blood and chunks flying every way.
+    void Burst()
+    {
+        bool gore = style == Style.Gore;
         var rnd = Random.Shared;
         Color[] colors = gore
             ? [Color.FromArgb(170, 10, 10), Color.FromArgb(200, 20, 16), Color.FromArgb(232, 38, 30), Color.FromArgb(140, 6, 6), Color.FromArgb(150, 52, 40)]
             : [Theme.Level(0), Theme.Level(50), Theme.Level(75), Theme.Level(100), Theme.Fg, Color.FromArgb(150, 180, 240)];
         for (int i = 0; i < (gore ? 170 : 90); i++)
         {
-            double angle = -Math.PI / 2 + (rnd.NextDouble() - 0.5) * (gore ? 5.0 : 1.8); // gore: nearly all round; confetti: an upward fan, about ±50°
+            double angle = -Math.PI / 2 + (rnd.NextDouble() - 0.5) * (gore ? 5.0 : 1.8); // gore: nearly all round; confetti: about ±50°
             float speed = (gore ? 5 + rnd.NextSingle() * 12 : 4 + rnd.NextSingle() * 7) * scale;
             pieces.Add(new Piece
             {
-                X = left + rnd.NextSingle() * spawn.Width, Y = top + rnd.NextSingle() * spawn.Height,
+                X = source.X + rnd.NextSingle() * source.Width, Y = source.Y + rnd.NextSingle() * source.Height,
                 Vx = (float)Math.Cos(angle) * speed, Vy = (float)Math.Sin(angle) * speed,
                 Angle = rnd.NextSingle() * 360, Spin = (rnd.NextSingle() - 0.5f) * 24,
                 Size = (gore ? 2 + rnd.NextSingle() * 6 : 2.5f + rnd.NextSingle() * 3) * scale, Color = colors[rnd.Next(colors.Length)],
                 Round = gore ? rnd.Next(4) != 0 : rnd.Next(4) == 0, // gore: mostly droplets, some chunks
             });
         }
-        timer.Tick += (_, _) => { if (++frame > Frames) Close(); else { Step(); Invalidate(); } };
-        timer.Start();
+    }
+
+    // The level-up, after WoW's: for its first second, golden streaks shoot up out of the card, gathering speed, with
+    // sparkles drifting up among them.
+    void Emit()
+    {
+        if (frame > 70) return;
+        var rnd = Random.Shared;
+        for (int i = 0, n = frame < 12 ? 3 : 1; i < n; i++)
+            pieces.Add(new Piece
+            {
+                X = source.X + rnd.NextSingle() * source.Width, Y = source.Y + source.Height * (0.45f + 0.55f * rnd.NextSingle()),
+                Vy = -(1.2f + rnd.NextSingle() * 2.6f) * scale, Length = (16 + rnd.NextSingle() * 46) * scale, Size = (1.2f + rnd.NextSingle() * 2.2f) * scale,
+                Color = rnd.Next(3) == 0 ? Color.FromArgb(255, 255, 236) : Color.FromArgb(255, 222, 120), Born = frame, Life = 30 + rnd.Next(26),
+            });
+        if (frame % 3 == 0)
+            pieces.Add(new Piece
+            {
+                Spark = true, X = source.X + rnd.NextSingle() * source.Width, Y = source.Y + rnd.NextSingle() * source.Height,
+                Vx = (rnd.NextSingle() - 0.5f) * 0.4f * scale, Vy = -(0.4f + rnd.NextSingle() * 0.9f) * scale, Size = (1.8f + rnd.NextSingle() * 2.4f) * scale,
+                Phase = rnd.NextSingle() * 6.28f, Color = Color.FromArgb(255, 246, 200), Born = frame, Life = 45 + rnd.Next(40),
+            });
     }
 
     void Step()
     {
+        if (style == Style.LevelUp)
+        {
+            Emit();
+            foreach (var p in pieces) { p.Vy *= p.Spark ? 1.01f : 1.025f; p.X += p.Vx; p.Y += p.Vy; } // rising, faster and faster
+            pieces.RemoveAll(p => frame - p.Born > p.Life);
+            return;
+        }
         foreach (var p in pieces)
         {
             p.Vy += 0.3f * scale; // gravity
@@ -1945,18 +1991,17 @@ sealed class Confetti : Form
         }
     }
 
-    protected override bool ShowWithoutActivation => true;
-
-    protected override CreateParams CreateParams
+    void Render()
     {
-        // WS_EX_TRANSPARENT (clicks pass through) | WS_EX_TOOLWINDOW (no Alt+Tab) | WS_EX_NOACTIVATE
-        get { var cp = base.CreateParams; cp.ExStyle |= 0x20 | 0x80 | 0x08000000; return cp; }
+        using var image = new Bitmap(Math.Max(1, Width), Math.Max(1, Height), PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(image)) { g.SmoothingMode = SmoothingMode.AntiAlias; Draw(g); }
+        Native.ShowLayered(Handle, image, Location);
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    void Draw(Graphics g)
     {
-        var g = e.Graphics; // no anti-aliasing: blended edge pixels would show the magenta key as a pink fringe
-        float shrink = Math.Min(1f, (Frames - frame) / 25f); // pieces shrink away at the end instead of fading
+        if (style == Style.LevelUp) { DrawLevelUp(g); return; }
+        float shrink = Math.Min(1f, (frames - frame) / 25f); // pieces shrink away at the end instead of fading
         foreach (var p in pieces)
         {
             using var brush = new SolidBrush(p.Color);
@@ -1967,6 +2012,60 @@ sealed class Confetti : Form
             PointF Corner(float dx, float dy) => new(p.X + dx * cos - dy * sin, p.Y + dx * sin + dy * cos);
             g.FillPolygon(brush, [Corner(-hw, -hh), Corner(hw, -hh), Corner(hw, hh), Corner(-hw, hh)]);
         }
+    }
+
+    static int Alpha(float a) => (int)Math.Clamp(a * 255, 0, 255);
+
+    void DrawLevelUp(Graphics g)
+    {
+        // A golden column of light up through the card, swelling for a moment, then fading; and a flash at its base.
+        float column = frame < 10 ? frame / 10f : Math.Max(0, 1 - (frame - 10) / 70f);
+        if (column > 0)
+        {
+            var beam = RectangleF.FromLTRB(source.Left - 6 * scale, source.Top - 140 * scale, source.Right + 6 * scale, source.Bottom);
+            using var light = new LinearGradientBrush(RectangleF.Inflate(beam, 0, 1), Color.FromArgb(0, 255, 220, 120), Color.FromArgb(Alpha(0.35f * column), 255, 200, 70), LinearGradientMode.Vertical);
+            g.FillRectangle(light, beam);
+        }
+        float flash = Math.Max(0, 1 - frame / 45f);
+        if (flash > 0)
+        {
+            float w = source.Width * (1 + 0.4f * (1 - flash)), h = 34 * scale * (1 + 0.5f * (1 - flash));
+            var spot = new RectangleF(source.X + source.Width / 2 - w / 2, source.Bottom - h / 2, w, h);
+            using var path = new GraphicsPath();
+            path.AddEllipse(spot);
+            using var glow = new PathGradientBrush(path) { CenterColor = Color.FromArgb(Alpha(0.8f * flash), 255, 236, 160), SurroundColors = [Color.FromArgb(0, 255, 190, 60)] };
+            g.FillEllipse(glow, spot);
+        }
+        foreach (var p in pieces)
+        {
+            float t = (frame - p.Born) / (float)p.Life, a = t < 0.15f ? t / 0.15f : Math.Max(0, (1 - t) / 0.85f);
+            if (p.Spark)
+            {
+                float twinkle = a * (0.55f + 0.45f * MathF.Sin((frame - p.Born) * 0.45f + p.Phase)), r = p.Size;
+                using (var halo = new SolidBrush(Color.FromArgb(Alpha(0.28f * twinkle), 255, 200, 80))) g.FillEllipse(halo, p.X - r, p.Y - r, 2 * r, 2 * r);
+                using var star = new Pen(Color.FromArgb(Alpha(0.9f * twinkle), p.Color), Math.Max(1, 0.25f * r));
+                g.DrawLine(star, p.X - r * 1.4f, p.Y, p.X + r * 1.4f, p.Y);
+                g.DrawLine(star, p.X, p.Y - r * 1.4f, p.X, p.Y + r * 1.4f);
+                continue;
+            }
+            // A streak: a bright head with a tail fading behind it, longer as it speeds up, in a soft orange halo.
+            float length = p.Length * (0.6f + 0.4f * Math.Min(1, -p.Vy / (3 * scale)));
+            var along = new RectangleF(p.X - 1, p.Y - 1, 2, length + 2);
+            using (var haloBrush = new LinearGradientBrush(along, Color.FromArgb(Alpha(0.35f * a), 255, 180, 40), Color.FromArgb(0, 255, 180, 40), LinearGradientMode.Vertical))
+            using (var halo = new Pen(haloBrush, p.Size * 3.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                g.DrawLine(halo, p.X, p.Y, p.X, p.Y + length);
+            using var coreBrush = new LinearGradientBrush(along, Color.FromArgb(Alpha(a), p.Color), Color.FromArgb(0, p.Color), LinearGradientMode.Vertical);
+            using var core = new Pen(coreBrush, p.Size) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLine(core, p.X, p.Y, p.X, p.Y + length);
+        }
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        // WS_EX_TRANSPARENT (clicks pass through) | WS_EX_TOOLWINDOW (no Alt+Tab) | WS_EX_NOACTIVATE | WS_EX_LAYERED (per-pixel alpha)
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x20 | 0x80 | 0x08000000 | 0x80000; return cp; }
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -1986,6 +2085,29 @@ static class Native
     [DllImport("userenv.dll")] public static extern bool DestroyEnvironmentBlock(nint environment);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
     [DllImport("winmm.dll", CharSet = CharSet.Unicode)] public static extern int mciSendString(string command, StringBuilder? ret, int retLength, nint callback);
+    [DllImport("user32.dll")] static extern nint GetDC(nint window);
+    [DllImport("user32.dll")] static extern int ReleaseDC(nint window, nint dc);
+    [DllImport("gdi32.dll")] static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] static extern nint SelectObject(nint dc, nint obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
+    [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct Sz { public int Cx, Cy; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
+    [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(nint window, nint dst, ref Pt at, ref Sz size, nint src, ref Pt from, int key, ref Blend blend, int flags);
+
+    // Makes a 32-bit image a layered window's whole content at the given screen position, keeping its alpha per pixel.
+    public static bool ShowLayered(nint window, Bitmap image, Point at)
+    {
+        nint screen = GetDC(0), memory = CreateCompatibleDC(screen), bitmap = image.GetHbitmap(Color.FromArgb(0)), old = SelectObject(memory, bitmap);
+        try
+        {
+            var (pos, size, from) = (new Pt { X = at.X, Y = at.Y }, new Sz { Cx = image.Width, Cy = image.Height }, new Pt());
+            var blend = new Blend { Alpha = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA
+            return UpdateLayeredWindow(window, screen, ref pos, ref size, memory, ref from, 0, ref blend, 2); // ULW_ALPHA
+        }
+        finally { SelectObject(memory, old); DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(0, screen); }
+    }
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
     [DllImport("kernel32.dll")] static extern bool FreeConsole();
     [DllImport("kernel32.dll")] static extern nint GetConsoleWindow();
