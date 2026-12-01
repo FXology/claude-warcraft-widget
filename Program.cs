@@ -805,8 +805,12 @@ static class Chats
         $"{(c.Name.Length > 0 ? c.Name : c.Id)}\n{Status(c.State).Text}{(unread ? " (since you last looked)" : "")} · " +
         (c.Context is double ctx ? $"context {ctx:0}%{(ctx >= 80 ? " (nearly full: /compact or start a new chat)" : "")}" : "context: no data yet") +
         (c.Detail.Length > 0 && c.Detail != c.Name ? $"\n{c.Detail}" : "") +
-        (c.Cwd.Length > 0 ? $"\n{c.Cwd}" : "") +
+        (c.Cwd.Length > 0 ? $"\n{ProjectName(c.Cwd)} · {c.Cwd}" : "") +
         "\nClick: open · Middle-click: folder · Right-click: more";
+
+    // A folder's short name; the home folder reads as "Home", not as the user's name.
+    public static string ProjectName(string cwd) =>
+        Regex.IsMatch(cwd, @"^[A-Za-z]:[\\/]Users[\\/][^\\/]+[\\/]?$") ? "Home" : cwd.Split('\\', '/').LastOrDefault(p => p.Length > 0) ?? cwd;
 
     static bool IsOver(Chat c) => c.State is "done" or "stopped";
 
@@ -958,6 +962,18 @@ sealed class WidgetForm : Form
     static readonly string[] Groups = ["Needs you", "Finished", "Working", "Other"];
     float RowsHeight => panelRows.Sum(r => r.Chat == null ? HeaderHeight : RowHeight);
     string GroupOf(Chats.Chat c) => c.State == "blocked" ? "Needs you" : Chats.Unread(c, settings.Seen) ? "Finished" : c.State is "working" or "running" ? "Working" : "Other";
+    // A project's colour, from its folder, with the WOW Claude Terminal app's palettes and pick, so a project matches in both:
+    // WoW class colours (the dark ones lifted to read on wood) in the Warcraft look, softer ones in the plain look.
+    static readonly Color[] WarcraftProjectColors = [.. new[] { "#c69b6d", "#f48cba", "#aad372", "#fff468", "#3fc7eb", "#9395fc", "#00ff98", "#ff7c0a", "#c77dff", "#ff7077" }.Select(ColorTranslator.FromHtml)];
+    static readonly Color[] PlainProjectColors = [.. new[] { "#e0a458", "#7fb5e8", "#8fd18f", "#d98fd9", "#e88383", "#7fd6cf", "#c9c97a", "#a59af0" }.Select(ColorTranslator.FromHtml)];
+    public static Color ProjectColor(string cwd, bool warcraft)
+    {
+        uint h = 0;
+        foreach (char ch in cwd.ToLowerInvariant()) h = unchecked(h * 31 + ch);
+        var palette = warcraft ? WarcraftProjectColors : PlainProjectColors;
+        return palette[h % (uint)palette.Length];
+    }
+
     static Color GroupColor(string group) => group switch
     {
         "Needs you" => Chats.Status("blocked").Color, "Finished" => Chats.Status("done").Color, "Working" => Chats.Status("working").Color, _ => Theme.Muted,
@@ -1820,10 +1836,20 @@ sealed class WidgetForm : Form
                 using var rule = new Pen(Color.FromArgb(90, Theme.Warcraft ? Theme.Bronze : Theme.Muted), Math.Max(1, s));
                 if (x < box.Right - 4 * s) g.DrawLine(rule, x, cy, box.Right - 2 * s, cy);
             }
+            bool striped = chats.Select(c => c.Cwd.ToLowerInvariant()).Distinct().Count() > 1; // project colours only tell projects apart
             foreach (var row in panelRows)
             {
                 var slot = RowBox(row);
                 if (row.Chat is not { } chat) { DrawHeader(row, slot); continue; }
+                if (striped) // the chat's project: a stripe in the margin before the row and a wash of its colour fading across it
+                {
+                    var tint = ProjectColor(chat.Cwd, Theme.Warcraft);
+                    var wash = new RectangleF(slot.X - 2 * s, slot.Y + 2 * s, slot.Width * 0.55f, slot.Height - 4 * s);
+                    using (var fade = new LinearGradientBrush(RectangleF.Inflate(wash, 1, 0), Color.FromArgb(Theme.Warcraft ? 70 : 55, tint), Color.FromArgb(0, tint), LinearGradientMode.Horizontal))
+                        g.FillRectangle(fade, wash);
+                    using var stripe = new SolidBrush(tint);
+                    g.FillRectangle(stripe, slot.X - 5 * s, slot.Y + 3 * s, 2.5f * s, slot.Height - 6 * s);
+                }
                 var color = Chats.Status(chat.State).Color; // the state shows as the mark; its name is in the tooltip
                 var markBox = new RectangleF(slot.X, slot.Y, MarkWidth * s, slot.Height);
                 bool unread = Chats.Unread(chat, settings.Seen);
@@ -2467,6 +2493,9 @@ static class SelfTest
             && !Chats.IsAttach("claude attach 35be1a301", "35be1a30") && !Chats.IsAttach("claude --bg attach-it 35be1a30", "35be1a30"),
             "finds the window attached to exactly this chat");
         Check(Native.CommandLine(Environment.ProcessId)?.Contains("--selftest") == true, "reads a process's command line");
+        Check(WidgetForm.ProjectColor(@"D:\Games\MyGame", true) == WidgetForm.ProjectColor(@"d:\games\mygame", true)
+            && Chats.ProjectName(@"D:\Games\MyGame\") == "MyGame" && Chats.ProjectName(@"C:\Users\someone") == "Home",
+            "a project keeps its colour whatever the case, and has a short name");
         Check(Chats.AttachId("\"C:\\u\\claude.exe\" attach 35be1a30") == "35be1a30" && Chats.AttachId("claude agents --json --all") == null,
             "knows which chat a window is attached to, so one that finishes while you watch it gets no question mark");
         Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "sounds", "explode.wav")), "our own splat ships in sounds\\");
