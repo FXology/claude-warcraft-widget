@@ -780,7 +780,7 @@ static class Chats
         if (c.SessionId.Length == 0 || !c.SessionId.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '-')) return null; // it becomes a file name
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(ContextDir, c.SessionId + ".json")));
+            using var doc = JsonDocument.Parse(WidgetForm.ReadShared(Path.Combine(ContextDir, c.SessionId + ".json")));
             return doc.RootElement.TryGetProperty("used_percentage", out var p) && p.ValueKind == JsonValueKind.Number ? Math.Clamp(p.GetDouble(), 0, 100) : null;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { return null; }
@@ -793,7 +793,7 @@ static class Chats
     {
         try
         {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(JobsDir, c.Id, "state.json"))); // Id is checked plain in Parse
+            using var doc = JsonDocument.Parse(WidgetForm.ReadShared(Path.Combine(JobsDir, c.Id, "state.json"))); // Id is checked plain in Parse
             string Text(string name) => doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
             return (ShortName(Text("detail")), Text("updatedAt"));
         }
@@ -846,6 +846,19 @@ static class Chats
                 if (Native.CommandLine(p.Id) is { } cmd && IsAttach(cmd, id) && Native.ConsoleWindowOf(p.Id) is not 0 and var window) return window;
         return 0;
     }
+
+    // The chats open in a window right now: every running `claude attach <id>`.
+    public static HashSet<string> AttachedIds()
+    {
+        var ids = new HashSet<string>();
+        foreach (var p in Process.GetProcessesByName("claude"))
+            using (p)
+                if (Native.CommandLine(p.Id) is { } cmd && AttachId(cmd) is { } id) ids.Add(id);
+        return ids;
+    }
+
+    // The chat a `claude attach <id>` command line is attached to, or null.
+    public static string? AttachId(string commandLine) => Regex.Match(commandLine, @"\sattach\s+""?([A-Za-z0-9]+)") is { Success: true } m ? m.Groups[1].Value : null;
 
     public static bool IsAttach(string commandLine, string id) => Regex.IsMatch(commandLine, $@"\sattach\s+""?{Regex.Escape(id)}""?(\s|$)");
 }
@@ -936,6 +949,8 @@ sealed class WidgetForm : Form
     RectangleF ChatSlot(int i) => new(PanelBox.X + 8 * S, (BodyHeight + 8 + 25 * i) * S, PanelBox.Width - 16 * S, 25 * S);
     const float MarkWidth = 20; // the column at each chat row's start that holds its mark
     RectangleF MarkColumn => new(PanelBox.X, PanelBox.Y, (8 + MarkWidth) * S, PanelBox.Height);
+    // The strip in whole pixels, rounded outward: what the timer repaints, and how OnPaint recognises that repaint.
+    Rectangle MarkArea => Rectangle.FromLTRB((int)Math.Floor(MarkColumn.Left), (int)Math.Floor(MarkColumn.Top), (int)Math.Ceiling(MarkColumn.Right), (int)Math.Ceiling(MarkColumn.Bottom));
     bool BarsPulse => settings.PulseHigh && Rows().Any(r => r.Limit?.UsedNow >= PulseAt);
     // The Warcraft look's "!" bobs and its pickaxes swing, unless Windows animations are off.
     bool MarksMove => Theme.Warcraft && animate && chats.Any(c => c.State is "blocked" or "working" or "running");
@@ -1049,7 +1064,7 @@ sealed class WidgetForm : Form
             Reload();
             if (Theme.Warcraft && !settings.AskedForExtras && !Sound.HasExtras) OfferWarcraftExtras(); // once, after the card is up
         };
-        pulseTimer.Tick += (_, _) => { if (BarsPulse) Invalidate(); else Invalidate(Rectangle.Ceiling(MarkColumn)); };
+        pulseTimer.Tick += (_, _) => { if (BarsPulse) Invalidate(); else Invalidate(MarkArea); };
         if (Directory.Exists(Chats.JobsDir))
         {
             jobsWatcher = new(Chats.JobsDir, "state.json") { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
@@ -1073,6 +1088,7 @@ sealed class WidgetForm : Form
         ClientSize = new Size((int)(CardWidth * S), (int)((BodyHeight + panel + Edge - 2) * S));
         var area = Screen.FromRectangle(Bounds).WorkingArea;
         if (Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height); // a growing panel must stay on screen
+        if (Right > area.Right) Left = Math.Max(area.Left, area.Right - Width); // and so must a wider or bigger card
         Invalidate();
     }
 
@@ -1087,6 +1103,14 @@ sealed class WidgetForm : Form
         bool changed = settings.Seen == null;
         settings.Seen ??= allChats.ToDictionary(c => c.Id, c => c.UpdatedAt); // the first list: everything so far counts as seen
         foreach (var gone in settings.Seen.Keys.Except(allChats.Select(c => c.Id)).ToList()) changed |= settings.Seen.Remove(gone); // removed chats
+        foreach (var c in allChats.Where(c => c.UpdatedAt.Length > 0 && settings.Seen.GetValueOrDefault(c.Id) == ""))
+            (settings.Seen[c.Id], changed) = (c.UpdatedAt, true); // its job file couldn't be read when you last looked: take what it says now
+        if (allChats.Any(c => Chats.Unread(c, settings.Seen)))
+        {
+            var watched = Chats.AttachedIds();
+            foreach (var c in allChats.Where(c => Chats.Unread(c, settings.Seen) && watched.Contains(c.Id)))
+                (settings.Seen[c.Id], changed) = (c.UpdatedAt, true); // it finished while you watched it in its window
+        }
         if (changed) settings.Save();
         ShowChats();
     }
@@ -1129,6 +1153,14 @@ sealed class WidgetForm : Form
     {
         hoveredChat = null;
         chatTip.Hide(this);
+        var m = ChatMenu(chat);
+        m.Closed += (_, _) => { Say(Sound.Voice.MenuClose); BeginInvoke(m.Dispose); }; // dispose after the clicked item has run
+        Say(Sound.Voice.MenuOpen);
+        m.Show(Cursor.Position);
+    }
+
+    ContextMenuStrip ChatMenu(Chats.Chat chat)
+    {
         var m = new ContextMenuStrip();
         m.Items.AddRange([
             new ToolStripMenuItem("Open chat", null, (_, _) => OpenChat(chat)),
@@ -1144,10 +1176,8 @@ sealed class WidgetForm : Form
             }),
         ]);
         if (Chats.Unread(chat, settings.Seen)) m.Items.Insert(3, new ToolStripMenuItem("Mark as read", null, (_, _) => MarkSeen(chat)));
-        m.Closed += (_, _) => { Say(Sound.Voice.MenuClose); BeginInvoke(m.Dispose); }; // dispose after the clicked item has run
         UseSerif(m);
-        Say(Sound.Voice.MenuOpen);
-        m.Show(Cursor.Position);
+        return m;
     }
 
     async Task ChatCommand(Chats.Chat chat, string verb)
@@ -1192,6 +1222,8 @@ sealed class WidgetForm : Form
 
     void OpenChat(Chats.Chat chat)
     {
+        hoveredChat = null;
+        chatTip.Hide(this); // its row may go now
         MarkSeen(chat); // opened: no longer "finished since you looked"
         Say(Sound.Voice.Open);
         try { Chats.Open(chat); }
@@ -1393,7 +1425,7 @@ sealed class WidgetForm : Form
     }
 
     // Share Delete so statusline.js can replace the file while we read it.
-    static string ReadShared(string path)
+    internal static string ReadShared(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -1558,9 +1590,11 @@ sealed class WidgetForm : Form
         using var f = TipFont(text);
         using var bmp = new Bitmap(1, 1);
         using var g = Graphics.FromImage(bmp);
-        var size = g.MeasureString(text, f);
+        var size = g.MeasureString(text, f, (int)TipWidth);
         return new Size((int)(size.Width + 18 * S), (int)(size.Height + 12 * S));
     }
+
+    float TipWidth => 380 * S; // longer lines wrap
 
     // The chat's name in gold, the rest in parchment, on near-black with a bronze rim.
     void DrawTip(DrawToolTipEventArgs e)
@@ -1572,9 +1606,10 @@ sealed class WidgetForm : Form
         var lines = text.Split('\n', 2);
         float x = 9 * S, y = 6 * S;
         e.Graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-        using (var gold = new SolidBrush(Theme.Gold)) e.Graphics.DrawString(lines[0], f, gold, x, y);
+        float nameHeight = e.Graphics.MeasureString(lines[0], f, (int)TipWidth).Height;
+        using (var gold = new SolidBrush(Theme.Gold)) e.Graphics.DrawString(lines[0], f, gold, new RectangleF(x, y, TipWidth, nameHeight));
         if (lines.Length > 1)
-            using (var fg = new SolidBrush(Theme.Fg)) e.Graphics.DrawString(lines[1], f, fg, x, y + e.Graphics.MeasureString(lines[0], f).Height);
+            using (var fg = new SolidBrush(Theme.Fg)) e.Graphics.DrawString(lines[1], f, fg, new RectangleF(x, y + nameHeight, TipWidth, e.Bounds.Height));
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -1708,7 +1743,7 @@ sealed class WidgetForm : Form
         }
 
         // While only the marks move, just their column is repainted: draw nothing else.
-        bool marksOnly = chats.Count > 0 && MarkColumn.Contains(e.ClipRectangle);
+        bool marksOnly = chats.Count > 0 && MarkArea.Contains(e.ClipRectangle);
         if (chats.Count > 0)
         {
             using var ellipsis = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
@@ -2178,9 +2213,9 @@ static class Marks
     public static void Pickaxe(Graphics g, RectangleF box, float s, float swing)
     {
         var state = g.Save();
-        g.TranslateTransform(box.X + 4 * s, box.Bottom - 4 * s); // the grip; the swing stays inside the box, which repaints alone
+        g.TranslateTransform(box.X + 3.5f * s, box.Bottom - 4 * s); // the grip; the swing stays inside the box, which repaints alone
         g.RotateTransform(32 + swing);
-        g.ScaleTransform(1.15f * s, 1.15f * s);
+        g.ScaleTransform(1.08f * s, 1.08f * s);
         var handle = new RectangleF(-1.5f, -14f, 3f, 14.5f);
         using (var wood = new LinearGradientBrush(RectangleF.Inflate(handle, 1, 0), Color.FromArgb(0xa0, 0x70, 0x3c), Color.FromArgb(0x6b, 0x43, 0x20), LinearGradientMode.Horizontal))
             g.FillRectangle(wood, handle);
@@ -2364,6 +2399,8 @@ static class SelfTest
             && !Chats.IsAttach("claude attach 35be1a301", "35be1a30") && !Chats.IsAttach("claude --bg attach-it 35be1a30", "35be1a30"),
             "finds the window attached to exactly this chat");
         Check(Native.CommandLine(Environment.ProcessId)?.Contains("--selftest") == true, "reads a process's command line");
+        Check(Chats.AttachId("\"C:\\u\\claude.exe\" attach 35be1a30") == "35be1a30" && Chats.AttachId("claude agents --json --all") == null,
+            "knows which chat a window is attached to, so one that finishes while you watch it gets no question mark");
         Check(File.Exists(Path.Combine(AppContext.BaseDirectory, "sounds", "explode.wav")), "our own splat ships in sounds\\");
         var (su, sc, sid, sline) = StatusLine.Parse("""{"session_id":"abc-1","model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":41.5},"rate_limits":{"five_hour":{"used_percentage":15,"resets_at":1},"seven_day":{"used_percentage":35.4,"resets_at":2}}}""");
         Check(sline == "Opus 5.5 · ctx 42% · 5h 15% · 7d 35%" && su?["rate_limits"] != null && sc?["used_percentage"]?.GetValue<double>() == 41.5 && sid == "abc-1",
