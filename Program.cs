@@ -146,7 +146,7 @@ static class Theme
     static Color Pick(Color warcraft, Color simple) => Warcraft ? warcraft : simple;
     public static Color Bg => Pick(Color.FromArgb(22, 17, 13), Color.FromArgb(31, 30, 29));
     public static Color Fg => Pick(Color.FromArgb(250, 240, 214), Color.FromArgb(243, 239, 232));
-    public static Color Muted => Pick(Color.FromArgb(200, 178, 136), Color.FromArgb(163, 158, 147));
+    public static Color Muted => Pick(Color.FromArgb(0xcb, 0xb2, 0x87), Color.FromArgb(163, 158, 147));
     public static Color Track => Pick(Color.FromArgb(70, 55, 36), Color.FromArgb(58, 55, 51));
     public static Color Panel => Pick(Color.FromArgb(38, 29, 21), Color.FromArgb(41, 39, 37));
     public static Color Gold => Pick(Color.FromArgb(255, 206, 50), Fg);     // titles and highlights
@@ -225,6 +225,7 @@ sealed class Settings
     public double Zoom { get; set; } = 1; // the card's size, set by dragging its corner grip
     public double ExtraWidth { get; set; } // added width (unscaled px), set by dragging the card's right edge
     public bool AskedForExtras { get; set; } // the Warcraft sounds and cursor popup has been shown once
+    public Dictionary<string, string>? Seen { get; set; } // per chat, its job's updatedAt when you last looked; null until the first list, which counts as all seen
     public string? LastFolder { get; set; } // where the last "+" chat started
 
     public static Settings Load()
@@ -710,7 +711,7 @@ static class Startup
 // Background Claude Code chats, from the CLI's scripting output (`claude agents --json --all`).
 static class Chats
 {
-    public record Chat(string Id, string Name, string State, string Cwd, string SessionId = "", double? Context = null, string Detail = "");
+    public record Chat(string Id, string Name, string State, string Cwd, string SessionId = "", double? Context = null, string Detail = "", string UpdatedAt = "");
 
     // statusline.js saves each chat's context use here, one file per session id.
     public static readonly string ContextDir = Path.Combine(Program.DataDir, "context");
@@ -787,18 +788,20 @@ static class Chats
 
     // shortcut: what the chat is doing now comes from Claude Code's internal job file, not a documented interface;
     // if its format changes the line just disappears. Switch over if `claude agents --json` starts reporting it.
-    public static string ReadDetail(Chat c)
+    // What the chat is doing now, and when its job last changed (which stays put while a finished chat sits idle).
+    public static (string Detail, string UpdatedAt) ReadJob(Chat c)
     {
         try
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(JobsDir, c.Id, "state.json"))); // Id is checked plain in Parse
-            return doc.RootElement.TryGetProperty("detail", out var d) && d.ValueKind == JsonValueKind.String ? ShortName(d.GetString()!) : "";
+            string Text(string name) => doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+            return (ShortName(Text("detail")), Text("updatedAt"));
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { return ""; }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException) { return ("", ""); }
     }
 
-    public static string Tooltip(Chat c) =>
-        $"{(c.Name.Length > 0 ? c.Name : c.Id)}\n{Status(c.State).Text} · " +
+    public static string Tooltip(Chat c, bool unread = false) =>
+        $"{(c.Name.Length > 0 ? c.Name : c.Id)}\n{Status(c.State).Text}{(unread ? " (since you last looked)" : "")} · " +
         (c.Context is double ctx ? $"context {ctx:0}%{(ctx >= 80 ? " (nearly full: /compact or start a new chat)" : "")}" : "context: no data yet") +
         (c.Detail.Length > 0 && c.Detail != c.Name ? $"\n{c.Detail}" : "") +
         (c.Cwd.Length > 0 ? $"\n{c.Cwd}" : "") +
@@ -806,23 +809,22 @@ static class Chats
 
     static bool IsOver(Chat c) => c.State is "done" or "stopped";
 
-    // Running and waiting chats, plus ones that finished while the widget watched and haven't been opened since.
-    // Needs-input first, then done, then working.
-    public static List<Chat> Visible(List<Chat> all, HashSet<string> active, HashSet<string> finished)
-    {
-        foreach (var c in all)
-            if (!IsOver(c)) active.Add(c.Id);
-            else if (active.Remove(c.Id)) finished.Add(c.Id);
-        return [.. all.Where(c => !IsOver(c) || finished.Contains(c.Id))
-            .OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })];
-    }
+    // Finished since you last looked: a done chat whose job last changed at another time than when you last opened it
+    // (or marked it read). seen: per chat, the job's updatedAt you last saw.
+    public static bool Unread(Chat c, IReadOnlyDictionary<string, string>? seen) =>
+        c.State == "done" && c.UpdatedAt.Length > 0 && (seen?.GetValueOrDefault(c.Id) ?? "") != c.UpdatedAt;
 
+    // Running and waiting chats, plus finished ones you haven't looked at since. Needs-input first, then unread, then working.
+    public static List<Chat> Visible(List<Chat> all, IReadOnlyDictionary<string, string>? seen) =>
+        [.. all.Where(c => !IsOver(c) || Unread(c, seen)).OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })];
+
+    // Colours that read on both the dark card and the wood: needing you and failing are loud, working is blue.
     public static (string Text, Color Color) Status(string state) => state switch
     {
-        "blocked" => ("needs input", Theme.Level(100)),
-        "failed" => ("failed", Theme.Level(100)), // as loud as needing you: something to look at
-        "done" => ("done", Theme.Level(0)),
-        "working" or "running" => ("working", Theme.Level(50)),
+        "blocked" => ("needs input", Color.FromArgb(0xff, 0x9d, 0x5a)),
+        "failed" => ("failed", Color.FromArgb(0xff, 0x72, 0x5e)),
+        "done" => ("done", Color.FromArgb(0x4a, 0xce, 0x49)),
+        "working" or "running" => ("working", Color.FromArgb(0x7c, 0xb9, 0xff)),
         _ => (state, Theme.Muted),
     };
 
@@ -853,12 +855,12 @@ sealed class WidgetForm : Form
     readonly Settings settings = Settings.Load();
     readonly NotifyIcon tray = new() { Text = "Claude usage" };
     readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
-    readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 40 }; // animates the pulse; runs only while a bar is above PulseAt
+    readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 40 }; // animates the pulse and the marks; runs only while something moves
     readonly List<Action> menuRefreshers = []; // re-sync every check mark when a menu opens
     readonly ContextMenuStrip menu;
     const double PulseAt = 90;
     readonly FileSystemWatcher? jobsWatcher;
-    readonly HashSet<string> activeChats = [], finishedChats = [];
+    bool animate = true; // Windows animations on: the marks move
     List<Chats.Chat> chats = []; // listed in the panel at the bottom of the card
     List<Chats.Chat> allChats = []; // every background chat, for the "+" box's folder list
     readonly Dictionary<string, double> lastUsed = []; // per limit, to warn when it crosses 80% / 95%
@@ -932,6 +934,11 @@ sealed class WidgetForm : Form
     float PercentRoom => settings.ShowRemaining ? 100 : 56; // "100% left" needs nearly twice the room of "100%"
     RectangleF PanelBox => new((Edge - 3) * S, BodyHeight * S, ClientSize.Width - 2 * (Edge - 3) * S, (25 * chats.Count + 16) * S);
     RectangleF ChatSlot(int i) => new(PanelBox.X + 8 * S, (BodyHeight + 8 + 25 * i) * S, PanelBox.Width - 16 * S, 25 * S);
+    const float MarkWidth = 20; // the column at each chat row's start that holds its mark
+    RectangleF MarkColumn => new(PanelBox.X, PanelBox.Y, (8 + MarkWidth) * S, PanelBox.Height);
+    bool BarsPulse => settings.PulseHigh && Rows().Any(r => r.Limit?.UsedNow >= PulseAt);
+    // The Warcraft look's "!" bobs and its pickaxes swing, unless Windows animations are off.
+    bool MarksMove => Theme.Warcraft && animate && chats.Any(c => c.State is "blocked" or "working" or "running");
     void Say(Sound.Voice voice) { if (settings.Voices && Theme.Warcraft) Sound.Say(voice, settings.SoundVolume); }
 
     // Menus in the game's serif in the Warcraft look; drop-downs don't inherit their parent's font, so each gets it.
@@ -1042,7 +1049,7 @@ sealed class WidgetForm : Form
             Reload();
             if (Theme.Warcraft && !settings.AskedForExtras && !Sound.HasExtras) OfferWarcraftExtras(); // once, after the card is up
         };
-        pulseTimer.Tick += (_, _) => Invalidate();
+        pulseTimer.Tick += (_, _) => { if (BarsPulse) Invalidate(); else Invalidate(Rectangle.Ceiling(MarkColumn)); };
         if (Directory.Exists(Chats.JobsDir))
         {
             jobsWatcher = new(Chats.JobsDir, "state.json") { IncludeSubdirectories = true, NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
@@ -1076,10 +1083,27 @@ sealed class WidgetForm : Form
         (chatsLoading, chatsLoadedAt) = (false, DateTime.Now);
         if (all == null || !settings.ShowChats) return; // keep the last list if the CLI failed
         if (VoiceForChanges(all, chatStates) is { } voice) Say(voice);
-        allChats = all;
-        chats = [.. Chats.Visible(all, activeChats, finishedChats)
-            .Select(c => c with { Context = Chats.ReadContext(c), Detail = Chats.ReadDetail(c) })];
+        allChats = [.. all.Select(c => Chats.ReadJob(c) is var (detail, updated) ? c with { Detail = detail, UpdatedAt = updated } : c)];
+        bool changed = settings.Seen == null;
+        settings.Seen ??= allChats.ToDictionary(c => c.Id, c => c.UpdatedAt); // the first list: everything so far counts as seen
+        foreach (var gone in settings.Seen.Keys.Except(allChats.Select(c => c.Id)).ToList()) changed |= settings.Seen.Remove(gone); // removed chats
+        if (changed) settings.Save();
+        ShowChats();
+    }
+
+    // The panel's list from the last load: what needs you, what's working, what finished since you looked.
+    void ShowChats()
+    {
+        chats = [.. Chats.Visible(allChats, settings.Seen).Select(c => c with { Context = Chats.ReadContext(c) })];
         ApplyLayout();
+    }
+
+    // Looked at: its "?" goes, until it finishes again.
+    void MarkSeen(Chats.Chat chat)
+    {
+        (settings.Seen ??= [])[chat.Id] = chat.UpdatedAt;
+        settings.Save();
+        ShowChats();
     }
 
     // A chat that just changed state gets a line; needing you beats failing beats finishing. Chats seen for the first time stay quiet.
@@ -1119,6 +1143,7 @@ sealed class WidgetForm : Form
                     _ = ChatCommand(chat, "rm");
             }),
         ]);
+        if (Chats.Unread(chat, settings.Seen)) m.Items.Insert(3, new ToolStripMenuItem("Mark as read", null, (_, _) => MarkSeen(chat)));
         m.Closed += (_, _) => { Say(Sound.Voice.MenuClose); BeginInvoke(m.Dispose); }; // dispose after the clicked item has run
         UseSerif(m);
         Say(Sound.Voice.MenuOpen);
@@ -1167,8 +1192,7 @@ sealed class WidgetForm : Form
 
     void OpenChat(Chats.Chat chat)
     {
-        finishedChats.Remove(chat.Id); // opened, so it no longer needs to be listed as done
-        chatsDirty = true;
+        MarkSeen(chat); // opened: no longer "finished since you looked"
         Say(Sound.Voice.Open);
         try { Chats.Open(chat); }
         catch (Win32Exception e) { Warn($"Couldn't open the chat: {e.Message}"); }
@@ -1342,7 +1366,8 @@ sealed class WidgetForm : Form
             }
             lastUsed[label] = limit.UsedNow; // first sight only records, so launching at 90% doesn't warn
         }
-        pulseTimer.Enabled = settings.PulseHigh && Visible && Rows().Any(r => r.Limit?.UsedNow >= PulseAt);
+        animate = Native.AnimationsOn;
+        pulseTimer.Enabled = Visible && (BarsPulse || MarksMove);
         var sinceChats = DateTime.Now - chatsLoadedAt;
         if (settings.ShowChats && !chatsLoading && (chatsDirty && sinceChats.TotalSeconds >= 2 || sinceChats.TotalSeconds >= 60))
             _ = RefreshChats();
@@ -1518,7 +1543,7 @@ sealed class WidgetForm : Form
     // Beside the card, never over it: a tip that lands under the cursor takes the mouse, hides itself, and flickers.
     void ShowChatTip(Chats.Chat chat)
     {
-        tipText = Chats.Tooltip(chat);
+        tipText = Chats.Tooltip(chat, Chats.Unread(chat, settings.Seen));
         int width = TipSize(tipText).Width, gap = (int)(6 * S);
         var area = Screen.FromControl(this).WorkingArea;
         int x = Right + gap + width <= area.Right ? ClientSize.Width + gap : -width - gap;
@@ -1631,7 +1656,7 @@ sealed class WidgetForm : Form
         // Text with the game's dark drop shadow, so it reads on the wood.
         void Write(string text, Font font, Color color, float x, float y)
         {
-            using var shadow = new SolidBrush(Color.FromArgb(200, 0, 0, 0));
+            using var shadow = new SolidBrush(Color.Black); // hard: it has to read on textured wood
             using var brush = new SolidBrush(color);
             if (Theme.Warcraft) g.DrawString(text, font, shadow, x + s, y + s);
             g.DrawString(text, font, brush, x, y);
@@ -1682,18 +1707,34 @@ sealed class WidgetForm : Form
             }
         }
 
+        // While only the marks move, just their column is repainted: draw nothing else.
+        bool marksOnly = chats.Count > 0 && MarkColumn.Contains(e.ClipRectangle);
         if (chats.Count > 0)
         {
             using var ellipsis = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
             using var ringFont = Art.Font(9 * s, bold: true);
             using var trackPen = new Pen(Color.FromArgb(200, 6, 5, 4), 2.5f * s);
             using var fgBrush = new SolidBrush(Theme.Fg);
+            double t = Environment.TickCount64 / 1000.0;
+            float lift = animate ? (float)(1 - Math.Cos(t * Math.PI * 2 / 1.6)) * s : 0; // the "!" bobs up 2 px and back every 1.6 s
+            float swing = animate ? (float)(-3 + 13 * Math.Sin(t * Math.PI * 2 / 1.1)) : 0; // the pickaxe swings -16° to +10° every 1.1 s
             for (int i = 0; i < chats.Count; i++)
             {
                 var (slot, chat) = (ChatSlot(i), chats[i]);
                 var (status, color) = Chats.Status(chat.State);
-                using var brush = new SolidBrush(color);
-                g.FillEllipse(brush, slot.X + 4 * s, slot.Y + 8.5f * s, 8 * s, 8 * s);
+                var markBox = new RectangleF(slot.X, slot.Y, MarkWidth * s, slot.Height);
+                bool unread = Chats.Unread(chat, settings.Seen);
+                if (Theme.Warcraft)
+                {
+                    if (chat.State == "blocked") Marks.Gold(g, "!", markBox, s, lift);
+                    else if (unread) Marks.Gold(g, "?", markBox, s, 0); // "?" waits calmly; only "!" moves
+                    else if (chat.State is "working" or "running") Marks.Pickaxe(g, markBox, s, swing);
+                    else Marks.Dot(g, markBox, s, color);
+                }
+                else if (chat.State == "blocked") Marks.Badge(g, "!", Color.FromArgb(0xf0, 0x88, 0x3e), markBox, s);
+                else if (unread) Marks.Badge(g, "?", Color.FromArgb(0x7c, 0xb9, 0xff), markBox, s);
+                else Marks.Dot(g, markBox, s, color);
+                if (marksOnly) continue;
 
                 // Context ring on the right: fills and turns red as the chat's context fills up.
                 var ring = new RectangleF(slot.Right - 22 * s, slot.Y + 2 * s, 21 * s, 21 * s);
@@ -1707,11 +1748,15 @@ sealed class WidgetForm : Form
 
                 float statusWidth = g.MeasureString(status, smallFont).Width;
                 Write(status, smallFont, color, ring.Left - 3 * s - statusWidth, slot.Y + 5.5f * s);
-                var nameBox = new RectangleF(slot.X + 17 * s, slot.Y + 3 * s, ring.Left - 7 * s - statusWidth - (slot.X + 17 * s), 20 * s);
+                float nameX = slot.X + (MarkWidth + 1) * s;
+                var nameBox = new RectangleF(nameX, slot.Y + 3 * s, ring.Left - 7 * s - statusWidth - nameX, 20 * s);
                 var name = chat.Name.Length > 0 ? chat.Name : chat.Id;
-                g.DrawString(name, Art.Covers(name) ? nameFont : nameFallback, fgBrush, nameBox, ellipsis);
+                var font = Art.Covers(name) ? nameFont : nameFallback;
+                if (Theme.Warcraft) g.DrawString(name, font, Brushes.Black, nameBox with { X = nameBox.X + s, Y = nameBox.Y + s }, ellipsis); // hard shadow on the wood
+                g.DrawString(name, font, fgBrush, nameBox, ellipsis);
             }
         }
+        if (marksOnly) return;
 
         // The resize grip: three short diagonal strokes in the corner, gold on the iron frame, grey on the plain card.
         if (!settings.Locked)
@@ -2075,8 +2120,90 @@ sealed class Confetti : Form
     }
 }
 
+// A chat row's state mark, drawn as vector shapes (no Blizzard art). Warcraft look: a gold quest-giver "!" (needs you),
+// a gold "?" (finished since you last looked), a pickaxe (working). Plain look: an orange or blue disc with "!" or "?".
+static class Marks
+{
+    static readonly FontFamily Chunky = LoadChunky();
+    static readonly StringFormat Centre = new() { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+    static FontFamily LoadChunky()
+    {
+        try { return new FontFamily("Arial Black"); }
+        catch (ArgumentException) { return FontFamily.GenericSansSerif; }
+    }
+
+    // A chunky gold glyph, black-outlined and glowing; lift raises it (the "!" bobs).
+    public static void Gold(Graphics g, string glyph, RectangleF box, float s, float lift)
+    {
+        using var path = new GraphicsPath();
+        path.AddString(glyph, Chunky, (int)FontStyle.Bold, 20 * s, PointF.Empty, StringFormat.GenericTypographic);
+        var b = path.GetBounds();
+        using (var place = new Matrix())
+        {
+            place.Translate(box.X + (box.Width - b.Width) / 2 - b.X, box.Y + (box.Height - b.Height) / 2 - b.Y - lift);
+            path.Transform(place);
+        }
+        foreach (var (width, alpha) in new[] { (6f, 40), (4f, 70), (2.5f, 110) }) // a soft orange glow, widest and faintest first
+            using (var glow = new Pen(Color.FromArgb(alpha, 255, 170, 0), width * s) { LineJoin = LineJoin.Round })
+                g.DrawPath(glow, path);
+        using (var gold = new LinearGradientBrush(RectangleF.Inflate(path.GetBounds(), 0, 1), Color.Black, Color.Black, LinearGradientMode.Vertical)
+        {
+            InterpolationColors = new ColorBlend
+            {
+                Colors = [Color.FromArgb(0xff, 0xf7, 0xb0), Color.FromArgb(0xff, 0xd1, 0x00), Color.FromArgb(0xe0, 0x7b, 0x00)],
+                Positions = [0f, 0.45f, 1f],
+            },
+        }) g.FillPath(gold, path);
+        using var outline = new Pen(Color.Black, Math.Max(1, 0.9f * s)) { LineJoin = LineJoin.Round };
+        g.DrawPath(outline, path);
+    }
+
+    // The plain look's mark: a 16 px disc with a dark glyph.
+    public static void Badge(Graphics g, string glyph, Color fill, RectangleF box, float s)
+    {
+        float d = 16 * s;
+        var disc = new RectangleF(box.X + (box.Width - d) / 2, box.Y + (box.Height - d) / 2, d, d);
+        using (var b = new SolidBrush(fill)) g.FillEllipse(b, disc);
+        using var font = new Font("Segoe UI", 11 * s, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var ink = new SolidBrush(Color.FromArgb(31, 30, 29));
+        g.DrawString(glyph, font, ink, disc, Centre);
+    }
+
+    public static void Dot(Graphics g, RectangleF box, float s, Color color)
+    {
+        using var b = new SolidBrush(color);
+        g.FillEllipse(b, box.X + (box.Width - 8 * s) / 2, box.Y + (box.Height - 8 * s) / 2, 8 * s, 8 * s);
+    }
+
+    // An iron pick on a wooden handle, tilted and swinging from the grip by swing degrees.
+    public static void Pickaxe(Graphics g, RectangleF box, float s, float swing)
+    {
+        var state = g.Save();
+        g.TranslateTransform(box.X + 4 * s, box.Bottom - 4 * s); // the grip; the swing stays inside the box, which repaints alone
+        g.RotateTransform(32 + swing);
+        g.ScaleTransform(1.15f * s, 1.15f * s);
+        var handle = new RectangleF(-1.5f, -14f, 3f, 14.5f);
+        using (var wood = new LinearGradientBrush(RectangleF.Inflate(handle, 1, 0), Color.FromArgb(0xa0, 0x70, 0x3c), Color.FromArgb(0x6b, 0x43, 0x20), LinearGradientMode.Horizontal))
+            g.FillRectangle(wood, handle);
+        using (var edge = new Pen(Color.FromArgb(230, 10, 6, 3), 0.8f)) g.DrawRectangle(edge, handle.X, handle.Y, handle.Width, handle.Height);
+        using var head = new GraphicsPath();
+        head.AddBezier(-8f, -10.5f, -4.5f, -17.4f, 4.5f, -17.4f, 8f, -10.5f);
+        head.AddBezier(8f, -10.5f, 4f, -12.4f, -4f, -12.4f, -8f, -10.5f);
+        head.CloseFigure();
+        using (var iron = new LinearGradientBrush(new RectangleF(-8, -17.5f, 16, 7), Color.FromArgb(0xfb, 0xf6, 0xe8), Color.FromArgb(0x8d, 0x87, 0x7c), LinearGradientMode.Vertical))
+            g.FillPath(iron, head);
+        using (var rim = new Pen(Color.FromArgb(240, 8, 6, 4), 0.9f) { LineJoin = LineJoin.Round }) g.DrawPath(rim, head);
+        g.Restore(state);
+    }
+}
+
 static class Native
 {
+    [DllImport("user32.dll")] static extern bool SystemParametersInfo(int action, int param, out bool value, int winIni);
+    // Windows' "Animation effects" setting (SPI_GETCLIENTAREAANIMATION); on if it can't tell.
+    public static bool AnimationsOn => !SystemParametersInfo(0x1042, 0, out bool on, 0) || on;
+
     [DllImport("user32.dll")] public static extern bool ReleaseCapture();
     [DllImport("user32.dll")] public static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
     [DllImport("user32.dll")] public static extern bool DestroyIcon(nint hIcon);
@@ -2202,14 +2329,17 @@ static class SelfTest
              {"id":"ff66","kind":"background","name":"{{new string('y', 300)}}","state":"working"}]
             """);
         Check(pasted[0].Name == "first line" && pasted[1].Name.Length == 121, "a pasted-log name is cut to one short line");
-        HashSet<string> active = [], finished = [];
-        Check(Chats.Visible(parsed, active, finished).Select(c => c.Id).SequenceEqual(["bb22", "aa11"]), "hides chats that were already done, needs-input first");
-        var later = parsed.Select(c => c.Id == "aa11" ? c with { State = "done" } : c).ToList();
-        Check(Chats.Visible(later, active, finished).Select(c => c.Id).SequenceEqual(["bb22", "aa11"]) && finished.Contains("aa11"), "lists a chat that just finished");
-        finished.Remove("aa11");
-        Check(Chats.Visible(later, active, finished).Select(c => c.Id).SequenceEqual(["bb22"]), "an opened done chat leaves the list");
+        var first = parsed.Select(c => c with { UpdatedAt = "t0" }).ToList();
+        var lastSeen = first.ToDictionary(c => c.Id, c => c.UpdatedAt); // the first list: all seen
+        Check(Chats.Visible(first, lastSeen).Select(c => c.Id).SequenceEqual(["bb22", "aa11"]), "hides finished chats you've seen, needs-input first");
+        var later = first.Select(c => c.Id == "aa11" ? c with { State = "done", UpdatedAt = "t1" } : c).ToList();
+        Check(Chats.Visible(later, lastSeen).Select(c => c.Id).SequenceEqual(["bb22", "aa11"]) && Chats.Unread(later[0], lastSeen), "a chat that finished since you looked is listed, unread");
+        lastSeen["aa11"] = "t1";
+        Check(Chats.Visible(later, lastSeen).Select(c => c.Id).SequenceEqual(["bb22"]) && !Chats.Unread(later[0], lastSeen), "opening it, or Mark as read, clears it");
+        Check(Chats.Unread(later[0] with { UpdatedAt = "t2" }, lastSeen) && !Chats.Unread(later[1], null) && !Chats.Unread(later[0] with { UpdatedAt = "" }, null),
+            "finishing again makes it unread again; only done chats with a known finish count");
         var odd = Chats.Parse("""[{"id":"e1","kind":"background","name":"ship it 🚀️ now","state":"failed","cwd":""}]""")[0];
-        Check(odd.Name == "ship it now" && Chats.Status("failed").Color == Chats.Status("blocked").Color && !Chats.Tooltip(odd).Contains("\n\n"),
+        Check(odd.Name == "ship it now" && Chats.Status("failed").Color is { R: > 200, G: < 130 } && !Chats.Tooltip(odd).Contains("\n\n"),
             "emoji dropped from names, failed is loud, no blank popup line");
         Check(Chats.Status("blocked").Text == "needs input" && Chats.Status("whatever").Text == "whatever", "status labels");
         var t0 = DateTimeOffset.Now;
