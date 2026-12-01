@@ -225,6 +225,7 @@ sealed class Settings
     public double Zoom { get; set; } = 1; // the card's size, set by dragging its corner grip
     public double ExtraWidth { get; set; } // added width (unscaled px), set by dragging the card's right edge
     public bool AskedForExtras { get; set; } // the Warcraft sounds and cursor popup has been shown once
+    public List<string> Folded { get; set; } = []; // chat groups folded away in the panel
     public Dictionary<string, string>? Seen { get; set; } // per chat, its job's updatedAt when you last looked; null until the first list, which counts as all seen
     public string? LastFolder { get; set; } // where the last "+" chat started
 
@@ -816,7 +817,8 @@ static class Chats
 
     // Running and waiting chats, plus finished ones you haven't looked at since. Needs-input first, then unread, then working.
     public static List<Chat> Visible(List<Chat> all, IReadOnlyDictionary<string, string>? seen) =>
-        [.. all.Where(c => !IsOver(c) || Unread(c, seen)).OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })];
+        [.. all.Where(c => !IsOver(c) || Unread(c, seen)).OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })
+            .ThenByDescending(c => c.UpdatedAt, StringComparer.Ordinal)]; // latest activity first: long-forgotten chats sink
 
     // Colours that read on both the dark card and the wood: needing you and failing are loud, working is blue.
     public static (string Text, Color Color) Status(string state) => state switch
@@ -880,7 +882,7 @@ sealed class WidgetForm : Form
     readonly Dictionary<string, string> chatStates = []; // last seen state per chat, to voice changes
     string tipText = "";
     Bitmap? frameCache; // the frame images scaled to the card, redrawn only when its size or panel changes
-    (Size, bool, int, bool, bool) frameKey;
+    (Size, bool, float, bool, bool) frameKey;
     volatile bool chatsDirty = true; // set from the watcher's thread
     bool chatsLoading;
     DateTime chatsLoadedAt;
@@ -945,15 +947,60 @@ sealed class WidgetForm : Form
         ? new((Pad + 30) * S, (Top0 + 26 * i + 5) * S, ClientSize.Width - (2 * Pad + 30 + PercentRoom) * S, 15 * S)
         : new(Pad * S, (Top0 + 28 + 44 * i + 19) * S, ClientSize.Width - (2 * Pad + PercentRoom) * S, 16 * S);
     float PercentRoom => settings.ShowRemaining ? 100 : 56; // "100% left" needs nearly twice the room of "100%"
-    RectangleF PanelBox => new((Edge - 3) * S, BodyHeight * S, ClientSize.Width - 2 * (Edge - 3) * S, (25 * chats.Count + 16) * S);
-    RectangleF ChatSlot(int i) => new(PanelBox.X + 8 * S, (BodyHeight + 8 + 25 * i) * S, PanelBox.Width - 16 * S, 25 * S);
+    RectangleF PanelBox => new((Edge - 3) * S, BodyHeight * S, ClientSize.Width - 2 * (Edge - 3) * S, (RowsHeight + 16) * S);
+
+    // The chats panel as drawn. A long list gets a header per group (needs you, finished, working, other) with its count,
+    // then that group's chats unless it's folded; a short list is just its chats. Y: unscaled, from the first row.
+    record PanelRow(string Group, int Count, Chats.Chat? Chat, float Y);
+    List<PanelRow> panelRows = [];
+    const float RowHeight = 25, HeaderHeight = 20;
+    const int GroupFrom = 6; // chats before the list is grouped
+    static readonly string[] Groups = ["Needs you", "Finished", "Working", "Other"];
+    float RowsHeight => panelRows.Sum(r => r.Chat == null ? HeaderHeight : RowHeight);
+    string GroupOf(Chats.Chat c) => c.State == "blocked" ? "Needs you" : Chats.Unread(c, settings.Seen) ? "Finished" : c.State is "working" or "running" ? "Working" : "Other";
+    static Color GroupColor(string group) => group switch
+    {
+        "Needs you" => Chats.Status("blocked").Color, "Finished" => Chats.Status("done").Color, "Working" => Chats.Status("working").Color, _ => Theme.Muted,
+    };
+
+    List<PanelRow> BuildPanelRows()
+    {
+        var rows = new List<PanelRow>();
+        float y = 0;
+        if (chats.Count < GroupFrom)
+        {
+            foreach (var c in chats) { rows.Add(new("", 0, c, y)); y += RowHeight; }
+            return rows;
+        }
+        foreach (var group in chats.GroupBy(GroupOf).OrderBy(g => Array.IndexOf(Groups, g.Key)))
+        {
+            int count = group.Count();
+            rows.Add(new(group.Key, count, null, y));
+            y += HeaderHeight;
+            if (settings.Folded.Contains(group.Key)) continue;
+            foreach (var c in group) { rows.Add(new(group.Key, count, c, y)); y += RowHeight; }
+        }
+        return rows;
+    }
+
+    RectangleF RowBox(PanelRow r) => new(PanelBox.X + 8 * S, (BodyHeight + 8 + r.Y) * S, PanelBox.Width - 16 * S, (r.Chat == null ? HeaderHeight : RowHeight) * S);
+    RectangleF ChatSlot(Chats.Chat chat) => panelRows.FirstOrDefault(r => r.Chat?.Id == chat.Id) is { } r ? RowBox(r) : RectangleF.Empty;
+    string? HeaderAt(Point p) => panelRows.FirstOrDefault(r => r.Chat == null && RowBox(r).Contains(p))?.Group;
+
+    void ToggleFold(string group)
+    {
+        if (!settings.Folded.Remove(group)) settings.Folded.Add(group);
+        settings.Save();
+        Say(Sound.Voice.OptionTick);
+        ApplyLayout();
+    }
     const float MarkWidth = 20; // the column at each chat row's start that holds its mark
     RectangleF MarkColumn => new(PanelBox.X, PanelBox.Y, (8 + MarkWidth) * S, PanelBox.Height);
     // The strip in whole pixels, rounded outward: what the timer repaints, and how OnPaint recognises that repaint.
     Rectangle MarkArea => Rectangle.FromLTRB((int)Math.Floor(MarkColumn.Left), (int)Math.Floor(MarkColumn.Top), (int)Math.Ceiling(MarkColumn.Right), (int)Math.Ceiling(MarkColumn.Bottom));
     bool BarsPulse => settings.PulseHigh && Rows().Any(r => r.Limit?.UsedNow >= PulseAt);
     // The Warcraft look's "!" bobs and its pickaxes swing, unless Windows animations are off.
-    bool MarksMove => Theme.Warcraft && animate && chats.Any(c => c.State is "blocked" or "working" or "running");
+    bool MarksMove => Theme.Warcraft && animate && panelRows.Any(r => r.Chat is { State: "blocked" or "working" or "running" }); // folded ones don't show
     void Say(Sound.Voice voice) { if (settings.Voices && Theme.Warcraft) Sound.Say(voice, settings.SoundVolume); }
 
     // Menus in the game's serif in the Warcraft look; drop-downs don't inherit their parent's font, so each gets it.
@@ -1036,7 +1083,7 @@ sealed class WidgetForm : Form
         back.Start();
         return true;
     }
-    Chats.Chat? ChatAt(Point p) => chats.Where((_, i) => ChatSlot(i).Contains(p)).FirstOrDefault();
+    Chats.Chat? ChatAt(Point p) => panelRows.FirstOrDefault(r => r.Chat != null && RowBox(r).Contains(p))?.Chat;
 
     public static bool JustReset(bool? before, bool? now) => before == false && now == true;
 
@@ -1084,7 +1131,8 @@ sealed class WidgetForm : Form
 
     void ApplyLayout()
     {
-        float panel = chats.Count == 0 ? 0 : 25 * chats.Count + 18;
+        panelRows = BuildPanelRows();
+        float panel = panelRows.Count == 0 ? 0 : RowsHeight + 18;
         ClientSize = new Size((int)(CardWidth * S), (int)((BodyHeight + panel + Edge - 2) * S));
         var area = Screen.FromRectangle(Bounds).WorkingArea;
         if (Bottom > area.Bottom) Top = Math.Max(area.Top, area.Bottom - Height); // a growing panel must stay on screen
@@ -1525,6 +1573,7 @@ sealed class WidgetForm : Form
         if (GripBox.Contains(e.Location) && !settings.Locked) { resizing = (Cursor.Position, ClientSize, settings.Zoom); return; }
         if (OnRightEdge(e.Location)) { widening = (Cursor.Position.X, settings.ExtraWidth); return; }
         if (ChatAt(e.Location) is { } chat) { OpenChat(chat); return; }
+        if (HeaderAt(e.Location) is { } group) { ToggleFold(group); return; }
         if (!settings.Compact) // compact mode has no buttons
         {
             if (HideBox.Contains(e.Location)) { ToggleVisible(); return; }
@@ -1579,7 +1628,7 @@ sealed class WidgetForm : Form
         int width = TipSize(tipText).Width, gap = (int)(6 * S);
         var area = Screen.FromControl(this).WorkingArea;
         int x = Right + gap + width <= area.Right ? ClientSize.Width + gap : -width - gap;
-        chatTip.Show(tipText, this, x, (int)ChatSlot(chats.IndexOf(chat)).Y);
+        chatTip.Show(tipText, this, x, (int)ChatSlot(chat).Y);
     }
 
     Font TipFont(string text) => Art.Covers(text) ? Art.Font(13.5f * S) : new("Segoe UI", 13.5f * S, GraphicsUnit.Pixel);
@@ -1644,7 +1693,7 @@ sealed class WidgetForm : Form
         float s = S, pad = Pad * s, right = ClientSize.Width - pad;
 
         // The background (frames are images, slow to scale) is drawn once per card size and look into a cached bitmap.
-        var key = (ClientSize, settings.Compact, chats.Count, Theme.Warcraft, settings.ShowRemaining); // the bar frames move with "% left"
+        var key = (ClientSize, settings.Compact, RowsHeight, Theme.Warcraft, settings.ShowRemaining); // the bar frames move with "% left"
         if (frameCache == null || frameKey != key)
         {
             frameCache?.Dispose();
@@ -1659,13 +1708,13 @@ sealed class WidgetForm : Form
                     fg2.Clear(Color.Transparent);
                     if (settings.Compact) Art.Frame(fg2, Art.Panel, ClientRectangle, Art.PanelEdge, 0.16f * s, Theme.Bg);
                     else Art.Frame(fg2, Art.Card, ClientRectangle, Art.CardEdge, 0.42f * s, Theme.Bg);
-                    if (chats.Count > 0) Art.Frame(fg2, Art.Panel, Rectangle.Round(PanelBox), Art.PanelEdge, 0.16f * s, Theme.Panel);
+                    if (panelRows.Count > 0) Art.Frame(fg2, Art.Panel, Rectangle.Round(PanelBox), Art.PanelEdge, 0.16f * s, Theme.Panel);
                     for (int i = 0; i < Rows().Count; i++) Art.LoadingBar(fg2, BarBox(i)); // their frames; the fill is drawn live
                 }
                 else
                 {
                     fg2.Clear(Theme.Bg);
-                    if (chats.Count > 0) using (var path = Rounded(PanelBox, 10 * s)) using (var b = new SolidBrush(Theme.Panel)) fg2.FillPath(b, path);
+                    if (panelRows.Count > 0) using (var path = Rounded(PanelBox, 10 * s)) using (var b = new SolidBrush(Theme.Panel)) fg2.FillPath(b, path);
                 }
             }
             if (Theme.Warcraft) KeyOutTransparency(frameCache);
@@ -1743,8 +1792,8 @@ sealed class WidgetForm : Form
         }
 
         // While only the marks move, just their column is repainted: draw nothing else.
-        bool marksOnly = chats.Count > 0 && MarkArea.Contains(e.ClipRectangle);
-        if (chats.Count > 0)
+        bool marksOnly = panelRows.Count > 0 && MarkArea.Contains(e.ClipRectangle);
+        if (panelRows.Count > 0)
         {
             using var ellipsis = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter };
             using var ringFont = Art.Font(9 * s, bold: true);
@@ -1753,9 +1802,28 @@ sealed class WidgetForm : Form
             double t = Environment.TickCount64 / 1000.0;
             float lift = animate ? (float)(1 - Math.Cos(t * Math.PI * 2 / 1.6)) * s : 0; // the "!" bobs up 2 px and back every 1.6 s
             float swing = animate ? (float)(-3 + 13 * Math.Sin(t * Math.PI * 2 / 1.1)) : 0; // the pickaxe swings -16° to +10° every 1.1 s
-            for (int i = 0; i < chats.Count; i++)
+            using var headerFont = Art.Font(11 * s, bold: true);
+            // A group's header: its fold arrow in the marks' column, its name in its colour, its count, and a rule.
+            void DrawHeader(PanelRow row, RectangleF box)
             {
-                var (slot, chat) = (ChatSlot(i), chats[i]);
+                bool folded = settings.Folded.Contains(row.Group);
+                float cx = box.X + MarkWidth * s / 2, cy = box.Y + box.Height / 2, a = 3.5f * s;
+                PointF[] arrow = folded ? [new(cx - a * 0.6f, cy - a), new(cx + a * 0.8f, cy), new(cx - a * 0.6f, cy + a)]
+                    : [new(cx - a, cy - a * 0.6f), new(cx + a, cy - a * 0.6f), new(cx, cy + a * 0.8f)];
+                using (var b = new SolidBrush(Theme.Warcraft ? Theme.Gold : Theme.Muted)) g.FillPolygon(b, arrow);
+                if (marksOnly) return;
+                float x = box.X + (MarkWidth + 1) * s, y = box.Y + 3 * s;
+                Write(row.Group, headerFont, GroupColor(row.Group), x, y);
+                x += g.MeasureString(row.Group, headerFont).Width + 3 * s; // the count, a little apart
+                Write($"{row.Count}", headerFont, Theme.Muted, x, y);
+                x += g.MeasureString($"{row.Count}", headerFont).Width + 6 * s;
+                using var rule = new Pen(Color.FromArgb(90, Theme.Warcraft ? Theme.Bronze : Theme.Muted), Math.Max(1, s));
+                if (x < box.Right - 4 * s) g.DrawLine(rule, x, cy, box.Right - 2 * s, cy);
+            }
+            foreach (var row in panelRows)
+            {
+                var slot = RowBox(row);
+                if (row.Chat is not { } chat) { DrawHeader(row, slot); continue; }
                 var color = Chats.Status(chat.State).Color; // the state shows as the mark; its name is in the tooltip
                 var markBox = new RectangleF(slot.X, slot.Y, MarkWidth * s, slot.Height);
                 bool unread = Chats.Unread(chat, settings.Seen);
