@@ -1721,7 +1721,7 @@ sealed class WidgetForm : Form
             for (int i = 0; i < chats.Count; i++)
             {
                 var (slot, chat) = (ChatSlot(i), chats[i]);
-                var (status, color) = Chats.Status(chat.State);
+                var color = Chats.Status(chat.State).Color; // the state shows as the mark; its name is in the tooltip
                 var markBox = new RectangleF(slot.X, slot.Y, MarkWidth * s, slot.Height);
                 bool unread = Chats.Unread(chat, settings.Seen);
                 if (Theme.Warcraft)
@@ -1746,10 +1746,8 @@ sealed class WidgetForm : Form
                     g.DrawString($"{ctx:0}", ringFont, fgBrush, RectangleF.Inflate(ring, 2 * s, 0), center);
                 }
 
-                float statusWidth = g.MeasureString(status, smallFont).Width;
-                Write(status, smallFont, color, ring.Left - 3 * s - statusWidth, slot.Y + 5.5f * s);
                 float nameX = slot.X + (MarkWidth + 1) * s;
-                var nameBox = new RectangleF(nameX, slot.Y + 3 * s, ring.Left - 7 * s - statusWidth - nameX, 20 * s);
+                var nameBox = new RectangleF(nameX, slot.Y + 3 * s, ring.Left - 6 * s - nameX, 20 * s);
                 var name = chat.Name.Length > 0 ? chat.Name : chat.Id;
                 var font = Art.Covers(name) ? nameFont : nameFallback;
                 if (Theme.Warcraft) g.DrawString(name, font, Brushes.Black, nameBox with { X = nameBox.X + s, Y = nameBox.Y + s }, ellipsis); // hard shadow on the wood
