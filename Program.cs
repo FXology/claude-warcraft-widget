@@ -200,6 +200,7 @@ sealed class Settings
     public bool WarnHigh { get; set; } = true;
     public bool Voices { get; set; } = true; // orc peon lines for chat and widget events
     public bool Warcraft { get; set; } = true; // the Warcraft III look; off is the plain dark card
+    public bool OpenInTerminal { get; set; } = true; // chats open in WOW Claude Terminal when it's installed
     public double Zoom { get; set; } = 1; // the card's size, set by dragging its corner grip
     public double ExtraWidth { get; set; } // added width (unscaled px), set by dragging the card's right edge
     public bool AskedForExtras { get; set; } // the Warcraft sounds and cursor popup has been shown once
@@ -818,12 +819,29 @@ static class Chats
 
     // The chat's window brought forward if one is already attached to it (opened by the widget or by hand); otherwise
     // a new PowerShell window in the chat's folder, attached to the chat, which stays open after you detach.
-    public static void Open(Chat c)
+    // In WOW Claude Terminal when it's installed and chosen: a wow-claude-terminal: link, which it registers each time it
+    // runs (its one window shows the chat, wherever it's installed). Otherwise as before: the chat's window brought
+    // forward if one is attached to it, or a new PowerShell window.
+    public static void Open(Chat c, bool inTerminal)
     {
+        if (inTerminal && WowTerminal() != null) { Process.Start(new ProcessStartInfo(Link(c.Id)) { UseShellExecute = true }); return; }
         if (AttachedWindow(c.Id) is not 0 and var window) { Native.Focus(window); return; }
         Process.Start(new ProcessStartInfo("powershell.exe", $"-NoLogo -NoExit -Command claude attach {c.Id}")
             { UseShellExecute = true, WorkingDirectory = Directory.Exists(c.Cwd) ? c.Cwd : "" });
     }
+
+    public static string Link(string id) => $"wow-claude-terminal://chat/{id}";
+
+    // WOW Claude Terminal's exe if it's installed: its link scheme registered, pointing at an exe that's there; else null.
+    public static string? WowTerminal()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\wow-claude-terminal\shell\open\command");
+        return ExeOf(key?.GetValue("") as string) is { } exe && File.Exists(exe) ? exe : null;
+    }
+
+    // The program a registered command line runs: "C:\path\app.exe" "%1" is C:\path\app.exe.
+    public static string? ExeOf(string? command) =>
+        command is null ? null : Regex.Match(command, "^\\s*\"([^\"]+)\"|^\\s*(\\S+)") is { Success: true } m ? (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : null;
 
     // The window of a running `claude attach <id>`, or 0. A window whose claude has exited doesn't count: it shows a prompt, not the chat.
     // shortcut: a Windows Terminal window with several tabs comes forward on whichever tab is showing; the widget opens one window per chat.
@@ -1300,7 +1318,7 @@ sealed class WidgetForm : Form
         chatTip.Hide(this); // its row may go now
         MarkSeen(chat); // opened: no longer "finished since you looked"
         Say(Sound.Voice.Open);
-        try { Chats.Open(chat); }
+        try { Chats.Open(chat, settings.OpenInTerminal); }
         catch (Win32Exception e) { Warn($"Couldn't open the chat: {e.Message}"); }
     }
 
@@ -1338,6 +1356,20 @@ sealed class WidgetForm : Form
     }
 
     void RefreshMenu() { foreach (var refresh in menuRefreshers) refresh(); }
+
+    // "Open chats in WOW Claude Terminal": ticked when it's installed and chosen; greyed, saying so, when it isn't installed
+    // (checked each time the menu opens: it may have been installed since). Unticked, chats open in a console window.
+    ToolStripMenuItem OpenInTerminalItem()
+    {
+        var item = Toggle("Open chats in WOW Claude Terminal", () => settings.OpenInTerminal && Chats.WowTerminal() != null, v => settings.OpenInTerminal = v);
+        menuRefreshers.Add(() =>
+        {
+            bool there = Chats.WowTerminal() != null;
+            item.Enabled = there;
+            item.Text = there ? "Open chats in WOW Claude Terminal" : "Open chats in WOW Claude Terminal (not installed)";
+        });
+        return item;
+    }
 
     static ToolStripMenuItem Submenu(string text, params ToolStripItem[] items)
     {
@@ -1385,6 +1417,7 @@ sealed class WidgetForm : Form
         menu.Closed += (_, _) => Say(Sound.Voice.MenuClose);
         menu.Items.AddRange([
             new ToolStripMenuItem("New chat…", null, (_, _) => NewChat()),
+            OpenInTerminalItem(),
             new ToolStripSeparator(),
             Submenu("Celebration",
                 Toggle("Sound", () => settings.SoundOn, v => settings.SoundOn = v),
@@ -2496,6 +2529,9 @@ static class SelfTest
         Theme.Warcraft = true;
         Check(Theme.BarFill(10) == Theme.Level(10) && Theme.BarFill(70) == Theme.Level(70) && Theme.BarFill(90) == Theme.Level(90),
             "the Warcraft bar fills in the level's color");
+        Check(Chats.ExeOf("\"C:\\Users\\a b\\WOW Claude Terminal\\wow-claude-terminal.exe\" \"%1\"") == @"C:\Users\a b\WOW Claude Terminal\wow-claude-terminal.exe"
+            && Chats.ExeOf(@"C:\x\app.exe %1") == @"C:\x\app.exe" && Chats.ExeOf(null) == null, "finds WOW Claude Terminal's exe in its registered link");
+        Check(Chats.Link("35be1a30") == "wow-claude-terminal://chat/35be1a30", "the link WOW Claude Terminal opens a chat by");
         var picked = new Dictionary<string, string> { [@"d:\games\mygame"] = "#f48cba" }; // pink, picked in the WoW look
         Check(WidgetForm.ProjectColor(@"D:\Games\MyGame", true, picked) == ColorTranslator.FromHtml("#f48cba")
             && WidgetForm.ProjectColor(@"D:\Games\MyGame", false, picked) == ColorTranslator.FromHtml("#ff3e8a"), "a color picked in the terminal, in either look");
