@@ -152,43 +152,21 @@ static class Theme
     public static Color Gold => Pick(Color.FromArgb(255, 206, 50), Fg);     // titles and highlights
     public static Color Bronze => Pick(Color.FromArgb(132, 100, 52), Track); // trim
 
-    static (double At, Color Color)[] Stops => Warcraft ? WarcraftStops : SimpleStops;
-    static readonly (double At, Color Color)[] WarcraftStops =
-    [
-        // A unit's hit points, read backwards: healthy green when little is used, red when it's nearly gone.
-        (0, Color.FromArgb(52, 186, 72)),    // green
-        (50, Color.FromArgb(236, 196, 48)),  // gold
-        (75, Color.FromArgb(230, 118, 34)),  // orange
-        (100, Color.FromArgb(214, 46, 38)),  // red
-    ];
-    static readonly (double At, Color Color)[] SimpleStops =
-    [
-        (0, Color.FromArgb(108, 196, 161)),  // mint
-        (50, Color.FromArgb(232, 193, 90)),  // soft yellow
-        (75, Color.FromArgb(217, 119, 87)),  // Claude orange
-        (100, Color.FromArgb(224, 76, 84)),  // soft red
-    ];
+    // How full a limit is, in three steps, the same as the WOW Claude Terminal app's: green under 60 %, orange from 60 %, red
+    // from 85 %. The Warcraft look in the game's quality colors (its bars shade them, light on top and dark below, as the
+    // terminal's do), the plain look in the terminal's signal colors. tests/colors.test.mjs there checks they match.
+    public static readonly string[] WarcraftLevels = ["#1eb300", "#d86a00", "#c4141e"];
+    public static readonly string[] PlainLevels = ["#2bd45b", "#ff6a1a", "#ff3b4e"];
+    public static Color Level(double used) => ColorTranslator.FromHtml((Warcraft ? WarcraftLevels : PlainLevels)[used < 60 ? 0 : used < 85 ? 1 : 2]);
 
-    // Blends smoothly between the stops instead of jumping at thresholds.
-    public static Color Level(double used)
-    {
-        used = Math.Clamp(used, 0, 100);
-        int i = 1;
-        while (i < Stops.Length - 1 && used > Stops[i].At) i++;
-        var (from, to) = (Stops[i - 1], Stops[i]);
-        double t = (used - from.At) / (to.At - from.At);
-        int Mix(int a, int b) => (int)Math.Round(a + (b - a) * t);
-        return Color.FromArgb(Mix(from.Color.R, to.Color.R), Mix(from.Color.G, to.Color.G), Mix(from.Color.B, to.Color.B));
-    }
-
-    // Fill that runs from the 0% colour up to the current level's colour.
-    // Brush rect inflated by 1px: GDI+ gradients otherwise wrap a stray end-colour pixel onto the start edge.
+    // A level's fill: its color, a little lighter at the start. Brush rect inflated by 1px: GDI+ gradients otherwise wrap
+    // a stray end-colour pixel onto the start edge.
     public static LinearGradientBrush Gradient(RectangleF fill, double used, bool vertical) => vertical
-        ? new(RectangleF.Inflate(fill, 0, 1), Level(used), Level(0), LinearGradientMode.Vertical)
-        : new(RectangleF.Inflate(fill, 1, 0), Level(0), Level(used), LinearGradientMode.Horizontal);
+        ? new(RectangleF.Inflate(fill, 0, 1), Shade(Level(used), 1.25f), Level(used), LinearGradientMode.Vertical)
+        : new(RectangleF.Inflate(fill, 1, 0), Level(used), Shade(Level(used), 1.15f), LinearGradientMode.Horizontal);
 
-    // The Warcraft bar's fill: WoW's loading-bar blue while there's room, then the level's orange to red from 80%.
-    public static Color BarFill(double used) => used < 80 ? Color.FromArgb(28, 88, 142) : Level(used);
+    // The Warcraft bar's fill: the level's color (it used to be WoW's loading-bar blue until 80 %).
+    public static Color BarFill(double used) => Level(used);
 
     // Lighter (k > 1) or darker (k < 1).
     public static Color Shade(Color c, float k) => Color.FromArgb(Math.Min(255, (int)(c.R * k)), Math.Min(255, (int)(c.G * k)), Math.Min(255, (int)(c.B * k)));
@@ -222,6 +200,7 @@ sealed class Settings
     public bool WarnHigh { get; set; } = true;
     public bool Voices { get; set; } = true; // orc peon lines for chat and widget events
     public bool Warcraft { get; set; } = true; // the Warcraft III look; off is the plain dark card
+    public bool OpenInTerminal { get; set; } = true; // chats open in WOW Claude Terminal when it's installed
     public double Zoom { get; set; } = 1; // the card's size, set by dragging its corner grip
     public double ExtraWidth { get; set; } // added width (unscaled px), set by dragging the card's right edge
     public bool AskedForExtras { get; set; } // the Warcraft sounds and cursor popup has been shown once
@@ -824,24 +803,45 @@ static class Chats
         [.. all.Where(c => !IsOver(c) || Unread(c, seen)).OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })
             .ThenByDescending(c => c.UpdatedAt, StringComparer.Ordinal)]; // latest activity first: long-forgotten chats sink
 
-    // Colours that read on both the dark card and the wood: needing you and failing are loud, working is blue.
+    // The states' colors, per look, as the WOW Claude Terminal app draws them: the game's item-quality colors in the Warcraft
+    // look (legendary, red, uncommon, rare), saturated signal colors in the plain one.
+    public static readonly string[] WarcraftStates = ["#ff8000", "#ff3b2f", "#1eff00", "#2c95ff"];
+    public static readonly string[] PlainStates = ["#ff6a1a", "#ff3b4e", "#2bd45b", "#3b82ff"];
+    static Color StateColor(int i) => ColorTranslator.FromHtml((Theme.Warcraft ? WarcraftStates : PlainStates)[i]);
     public static (string Text, Color Color) Status(string state) => state switch
     {
-        "blocked" => ("needs input", Color.FromArgb(0xff, 0x9d, 0x5a)),
-        "failed" => ("failed", Color.FromArgb(0xff, 0x72, 0x5e)),
-        "done" => ("done", Color.FromArgb(0x4a, 0xce, 0x49)),
-        "working" or "running" => ("working", Color.FromArgb(0x7c, 0xb9, 0xff)),
+        "blocked" => ("needs input", StateColor(0)),
+        "failed" => ("failed", StateColor(1)),
+        "done" => ("done", StateColor(2)),
+        "working" or "running" => ("working", StateColor(3)),
         _ => (state, Theme.Muted),
     };
 
     // The chat's window brought forward if one is already attached to it (opened by the widget or by hand); otherwise
     // a new PowerShell window in the chat's folder, attached to the chat, which stays open after you detach.
-    public static void Open(Chat c)
+    // In WOW Claude Terminal when it's installed and chosen: a wow-claude-terminal: link, which it registers each time it
+    // runs (its one window shows the chat, wherever it's installed). Otherwise as before: the chat's window brought
+    // forward if one is attached to it, or a new PowerShell window.
+    public static void Open(Chat c, bool inTerminal)
     {
+        if (inTerminal && WowTerminal() != null) { Process.Start(new ProcessStartInfo(Link(c.Id)) { UseShellExecute = true }); return; }
         if (AttachedWindow(c.Id) is not 0 and var window) { Native.Focus(window); return; }
         Process.Start(new ProcessStartInfo("powershell.exe", $"-NoLogo -NoExit -Command claude attach {c.Id}")
             { UseShellExecute = true, WorkingDirectory = Directory.Exists(c.Cwd) ? c.Cwd : "" });
     }
+
+    public static string Link(string id) => $"wow-claude-terminal://chat/{id}";
+
+    // WOW Claude Terminal's exe if it's installed: its link scheme registered, pointing at an exe that's there; else null.
+    public static string? WowTerminal()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\wow-claude-terminal\shell\open\command");
+        return ExeOf(key?.GetValue("") as string) is { } exe && File.Exists(exe) ? exe : null;
+    }
+
+    // The program a registered command line runs: "C:\path\app.exe" "%1" is C:\path\app.exe.
+    public static string? ExeOf(string? command) =>
+        command is null ? null : Regex.Match(command, "^\\s*\"([^\"]+)\"|^\\s*(\\S+)") is { Success: true } m ? (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : null;
 
     // The window of a running `claude attach <id>`, or 0. A window whose claude has exited doesn't count: it shows a prompt, not the chat.
     // shortcut: a Windows Terminal window with several tabs comes forward on whichever tab is showing; the widget opens one window per chat.
@@ -962,16 +962,44 @@ sealed class WidgetForm : Form
     static readonly string[] Groups = ["Needs you", "Finished", "Working", "Other"];
     float RowsHeight => panelRows.Sum(r => r.Chat == null ? HeaderHeight : RowHeight);
     string GroupOf(Chats.Chat c) => c.State == "blocked" ? "Needs you" : Chats.Unread(c, settings.Seen) ? "Finished" : c.State is "working" or "running" ? "Working" : "Other";
-    // A project's colour, from its folder, with the WOW Claude Terminal app's palettes and pick, so a project matches in both:
-    // WoW class colours (the dark ones lifted to read on wood) in the Warcraft look, softer ones in the plain look.
-    static readonly Color[] WarcraftProjectColors = [.. new[] { "#c69b6d", "#f48cba", "#aad372", "#fff468", "#3fc7eb", "#9395fc", "#00ff98", "#ff7c0a", "#c77dff", "#ff7077" }.Select(ColorTranslator.FromHtml)];
-    static readonly Color[] PlainProjectColors = [.. new[] { "#e0a458", "#7fb5e8", "#8fd18f", "#d98fd9", "#e88383", "#7fd6cf", "#c9c97a", "#a59af0" }.Select(ColorTranslator.FromHtml)];
-    public static Color ProjectColor(string cwd, bool warcraft)
+    // A project's colour, as the WOW Claude Terminal app gives it, so a project matches in both: its palettes (the same order
+    // in both looks: orange, blue, green, yellow, pink, teal, violet, khaki, red, cyan), the same pick from its folder, and
+    // the color picked for it there (the app saves them to project-colors.json beside usage.json).
+    public static readonly string[] WarcraftProjectColors = ["#ff7c0a", "#2a8cff", "#aad372", "#fff468", "#f48cba", "#00ff98", "#b04dff", "#c69b6d", "#e8364f", "#3fc7eb"];
+    public static readonly string[] PlainProjectColors = ["#ff6a1a", "#3b82ff", "#2bd45b", "#e8d44d", "#ff3e8a", "#00c2b8", "#a46bff", "#c9a27a", "#ea4f3d", "#3fc7eb"];
+    public static Color ProjectColor(string cwd, bool warcraft, IReadOnlyDictionary<string, string>? picked = null)
     {
-        uint h = 0;
-        foreach (char ch in cwd.ToLowerInvariant()) h = unchecked(h * 31 + ch);
         var palette = warcraft ? WarcraftProjectColors : PlainProjectColors;
-        return palette[h % (uint)palette.Length];
+        var key = cwd.ToLowerInvariant();
+        if ((picked ?? PickedColors()).TryGetValue(key, out var hex) && System.Text.RegularExpressions.Regex.IsMatch(hex, "^#[0-9a-fA-F]{6}$"))
+        {
+            // Picked in either look there: the same place in this look's palette (a color from neither stays as it is).
+            int i = Array.FindIndex(WarcraftProjectColors, c => c.Equals(hex, StringComparison.OrdinalIgnoreCase));
+            if (i < 0) i = Array.FindIndex(PlainProjectColors, c => c.Equals(hex, StringComparison.OrdinalIgnoreCase));
+            return ColorTranslator.FromHtml(i >= 0 ? palette[i] : hex);
+        }
+        uint h = 0;
+        foreach (char ch in key) h = unchecked(h * 31 + ch);
+        return ColorTranslator.FromHtml(palette[h % (uint)palette.Length]);
+    }
+
+    // The colors picked in the WOW Claude Terminal app, by folder; read again when the file changes.
+    static Dictionary<string, string> picks = [];
+    static DateTime picksAt;
+    static IReadOnlyDictionary<string, string> PickedColors()
+    {
+        try
+        {
+            var file = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClaudeUsageWidget", "project-colors.json");
+            var at = File.Exists(file) ? File.GetLastWriteTimeUtc(file) : default;
+            if (at != picksAt)
+            {
+                picksAt = at;
+                picks = at == default ? [] : JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? [];
+            }
+        }
+        catch { picks = []; } // a half-written or broken file: the folder's own color
+        return picks;
     }
 
     static Color GroupColor(string group) => group switch
@@ -1290,7 +1318,7 @@ sealed class WidgetForm : Form
         chatTip.Hide(this); // its row may go now
         MarkSeen(chat); // opened: no longer "finished since you looked"
         Say(Sound.Voice.Open);
-        try { Chats.Open(chat); }
+        try { Chats.Open(chat, settings.OpenInTerminal); }
         catch (Win32Exception e) { Warn($"Couldn't open the chat: {e.Message}"); }
     }
 
@@ -1328,6 +1356,20 @@ sealed class WidgetForm : Form
     }
 
     void RefreshMenu() { foreach (var refresh in menuRefreshers) refresh(); }
+
+    // "Open chats in WOW Claude Terminal": ticked when it's installed and chosen; greyed, saying so, when it isn't installed
+    // (checked each time the menu opens: it may have been installed since). Unticked, chats open in a console window.
+    ToolStripMenuItem OpenInTerminalItem()
+    {
+        var item = Toggle("Open chats in WOW Claude Terminal", () => settings.OpenInTerminal && Chats.WowTerminal() != null, v => settings.OpenInTerminal = v);
+        menuRefreshers.Add(() =>
+        {
+            bool there = Chats.WowTerminal() != null;
+            item.Enabled = there;
+            item.Text = there ? "Open chats in WOW Claude Terminal" : "Open chats in WOW Claude Terminal (not installed)";
+        });
+        return item;
+    }
 
     static ToolStripMenuItem Submenu(string text, params ToolStripItem[] items)
     {
@@ -1375,6 +1417,7 @@ sealed class WidgetForm : Form
         menu.Closed += (_, _) => Say(Sound.Voice.MenuClose);
         menu.Items.AddRange([
             new ToolStripMenuItem("New chat…", null, (_, _) => NewChat()),
+            OpenInTerminalItem(),
             new ToolStripSeparator(),
             Submenu("Celebration",
                 Toggle("Sound", () => settings.SoundOn, v => settings.SoundOn = v),
@@ -1776,7 +1819,7 @@ sealed class WidgetForm : Form
             if (limit is not { UsedNow: > 0 } l) return;
             var fill = track with { Width = Math.Max(track.Height, track.Width * (float)(l.UsedNow / 100)) };
             using var fillPath = Rounded(fill, fill.Height);
-            using (var b = Theme.Gradient(fill, l.UsedNow, vertical: false)) g.FillPath(b, fillPath);
+            using (var b = new SolidBrush(Theme.Level(l.UsedNow))) g.FillPath(b, fillPath); // solid, as the terminal's plain bar
             if (settings.PulseHigh && l.UsedNow >= PulseAt)
             {
                 double phase = 0.5 + 0.5 * Math.Sin(Environment.TickCount64 / 1000.0 * Math.PI * 2 * 0.8); // 0.8 Hz
@@ -2430,11 +2473,10 @@ static class SelfTest
         Check(Usage.Parse("""{"rate_limits":{"five_hour":{"used_percentage":"9"}}}""")!.Session == null, "ignores bad fields");
         Check(Usage.Parse("""{"other":1}""") == null && Usage.Parse("[]") == null, "no rate_limits = no data");
         Check(Fmt.Tooltip(u, null).Length <= 127 && Fmt.Tooltip(null, new string('x', 300)).Length == 127, "tooltip fits");
-        Check(Theme.Level(0) == Color.FromArgb(52, 186, 72) && Theme.Level(100) == Color.FromArgb(214, 46, 38)
-            && Theme.Level(-5) == Theme.Level(0) && Theme.Level(50) == Color.FromArgb(236, 196, 48), "colour stops");
-        Check(Theme.Level(62.5) == Color.FromArgb(233, 157, 41), "colour blends between stops");
+        Check(Theme.Level(0) == ColorTranslator.FromHtml("#1eb300") && Theme.Level(59) == Theme.Level(0) && Theme.Level(60) == ColorTranslator.FromHtml("#d86a00")
+            && Theme.Level(85) == ColorTranslator.FromHtml("#c4141e") && Theme.Level(-5) == Theme.Level(0), "three levels: under 60, from 60, from 85");
         Theme.Warcraft = false;
-        Check(Theme.Level(0) == Color.FromArgb(108, 196, 161) && Theme.Level(62.5) == Color.FromArgb(224, 156, 88)
+        Check(Theme.Level(0) == ColorTranslator.FromHtml("#2bd45b") && Theme.Level(70) == ColorTranslator.FromHtml("#ff6a1a")
             && Theme.Bg == Color.FromArgb(31, 30, 29) && !Art.Covers("plain"), "the plain look keeps its own palette and font");
         Theme.Warcraft = true;
         Check(WidgetForm.JustReset(false, true) && !WidgetForm.JustReset(null, true) && !WidgetForm.JustReset(true, true)
@@ -2485,8 +2527,14 @@ static class SelfTest
             "the Warcraft frames and font ship in art\\");
         Check(Art.Covers("BIG NEW TUNNEL LOGIC · café…") && !Art.Covers("Привет"), "Cinzel only for text it can spell");
         Theme.Warcraft = true;
-        Check(Theme.BarFill(10) == Theme.BarFill(79) && Theme.BarFill(80) == Theme.Level(80) && Theme.BarFill(100) == Theme.Level(100),
-            "the Warcraft bar is WoW blue, then the warning colours from 80%");
+        Check(Theme.BarFill(10) == Theme.Level(10) && Theme.BarFill(70) == Theme.Level(70) && Theme.BarFill(90) == Theme.Level(90),
+            "the Warcraft bar fills in the level's color");
+        Check(Chats.ExeOf("\"C:\\Users\\a b\\WOW Claude Terminal\\wow-claude-terminal.exe\" \"%1\"") == @"C:\Users\a b\WOW Claude Terminal\wow-claude-terminal.exe"
+            && Chats.ExeOf(@"C:\x\app.exe %1") == @"C:\x\app.exe" && Chats.ExeOf(null) == null, "finds WOW Claude Terminal's exe in its registered link");
+        Check(Chats.Link("35be1a30") == "wow-claude-terminal://chat/35be1a30", "the link WOW Claude Terminal opens a chat by");
+        var picked = new Dictionary<string, string> { [@"d:\games\mygame"] = "#f48cba" }; // pink, picked in the WoW look
+        Check(WidgetForm.ProjectColor(@"D:\Games\MyGame", true, picked) == ColorTranslator.FromHtml("#f48cba")
+            && WidgetForm.ProjectColor(@"D:\Games\MyGame", false, picked) == ColorTranslator.FromHtml("#ff3e8a"), "a color picked in the terminal, in either look");
         var bar = new RectangleF(10, 10, 200, 16);
         Check(bar.Contains(Art.BarWell(bar)) && Art.BarWell(bar).Width > 150, "the bar's well sits inside its box, between the caps");
         Check(Chats.IsAttach("\"C:\\u\\.local\\bin\\claude.exe\" attach 35be1a30", "35be1a30") && Chats.IsAttach("claude attach 35be1a30 --x", "35be1a30")
