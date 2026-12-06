@@ -178,6 +178,7 @@ sealed class Settings
     public int? X { get; set; }
     public int? Y { get; set; }
     public bool TopMost { get; set; } = true;
+    public bool Shadow { get; set; } = true; // the Warcraft look's soft shadow under the card's iron
     public bool Visible { get; set; } = true;
     public bool Locked { get; set; }
     public bool ClickThrough { get; set; }
@@ -1057,6 +1058,17 @@ sealed class WidgetForm : Form
     // The window's colour key: frame-art pixels left transparent are painted this and Windows shows the desktop there.
     static readonly Color SeeThrough = Color.FromArgb(255, 0, 255);
 
+    // The Warcraft look's soft shadow under the iron (menu: Shadow under the frame): its own window, just under the card.
+    readonly CardShadow ironShadow = new();
+    void CastShadow()
+    {
+        if (Theme.Warcraft && settings.Shadow && Visible && WindowState != FormWindowState.Minimized && frameCache != null) ironShadow.Follow(this, frameCache, SeeThrough.ToArgb(), S);
+        else if (ironShadow.Visible) ironShadow.Hide();
+    }
+    protected override void OnLocationChanged(EventArgs e) { base.OnLocationChanged(e); CastShadow(); }
+    protected override void OnVisibleChanged(EventArgs e) { base.OnVisibleChanged(e); CastShadow(); }
+    protected override void OnActivated(EventArgs e) { base.OnActivated(e); CastShadow(); } // brought forward: the shadow too
+
     // Everything that differs between the two looks outside painting: menus, cursor, corners, see-through edges.
     void ApplyStyle()
     {
@@ -1068,6 +1080,7 @@ sealed class WidgetForm : Form
         if (IsHandleCreated) RoundCorners();
         trayLevel = int.MinValue; // repaint the tray column in this look's colours
         ApplyLayout();
+        CastShadow();
     }
 
     // The orc lines and the gauntlet cursor are Blizzard's: offered once at first start in the Warcraft look (and from the menu),
@@ -1121,7 +1134,7 @@ sealed class WidgetForm : Form
             Opacity = 0;
             Show();
             var fade = new System.Windows.Forms.Timer { Interval = 30 };
-            fade.Tick += (_, _) => { Opacity = Math.Min(target, Opacity + target / 12); if (Opacity >= target) fade.Dispose(); };
+            fade.Tick += (_, _) => { Opacity = Math.Min(target, Opacity + target / 12); CastShadow(); if (Opacity >= target) fade.Dispose(); };
             fade.Start();
         };
         back.Start();
@@ -1449,6 +1462,7 @@ sealed class WidgetForm : Form
             new ToolStripSeparator(),
             opacity,
             Toggle("Always on top", () => settings.TopMost, v => TopMost = settings.TopMost = v),
+            Toggle("Shadow under the frame (Warcraft look)", () => settings.Shadow, v => { settings.Shadow = v; CastShadow(); }),
             Toggle("Lock position", () => settings.Locked, v => settings.Locked = v),
             Toggle("Click-through (turn off from the tray)", () => settings.ClickThrough, SetClickThrough),
             Toggle("Launch at Windows startup", () => Startup.Enabled, v => Startup.Enabled = v),
@@ -1585,6 +1599,7 @@ sealed class WidgetForm : Form
     {
         Opacity = Math.Clamp(Math.Round(value, 2), 0.2, MaxOpacity);
         settings.Opacity = Opacity;
+        CastShadow(); // as see-through as the card
         settings.Save();
         opacityHintUntil = DateTime.Now.AddSeconds(1.5);
         Invalidate();
@@ -1778,6 +1793,7 @@ sealed class WidgetForm : Form
             }
             if (Theme.Warcraft) KeyOutTransparency(frameCache);
             frameKey = key;
+            BeginInvoke((Action)CastShadow); // a new card: its shadow anew (after this paint)
         }
         g.DrawImageUnscaled(frameCache, 0, 0);
 
@@ -2018,6 +2034,7 @@ sealed class WidgetForm : Form
         jobsWatcher?.Dispose();
         chatTip.Dispose();
         frameCache?.Dispose();
+        ironShadow.Dispose();
         Sound.Close();
         if (trayIconHandle != 0) Native.DestroyIcon(trayIconHandle);
         base.OnFormClosed(e);
@@ -2290,6 +2307,98 @@ sealed class Confetti : Form
     }
 }
 
+// The Warcraft look's shadow: a soft one under the card's iron, its shape and hinges, to lift it off the desktop. The card's
+// see-through colour key can't be half see-through, so the shadow is its own click-through window just under the card:
+// drawn once per card size and look, and only moved while the card moves.
+sealed class CardShadow : Form
+{
+    Bitmap? image, source;
+    int margin;
+    byte shownAlpha;
+
+    public CardShadow()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+    }
+
+    protected override bool ShowWithoutActivation => true;
+
+    protected override CreateParams CreateParams
+    {
+        // WS_EX_TRANSPARENT (clicks pass through) | WS_EX_TOOLWINDOW (no Alt+Tab) | WS_EX_NOACTIVATE | WS_EX_LAYERED (per-pixel alpha)
+        get { var cp = base.CreateParams; cp.ExStyle |= 0x20 | 0x80 | 0x08000000 | 0x80000; return cp; }
+    }
+
+    // Under the card as it is now. `shape` is its frame (pixels not `clear` are the card); a new one is shadowed anew.
+    public void Follow(Form card, Bitmap shape, int clear, float s)
+    {
+        byte alpha = (byte)Math.Round(255 * card.Opacity);
+        bool fresh = !ReferenceEquals(shape, source);
+        if (fresh) { image?.Dispose(); (image, margin) = Of(shape, clear, s); source = shape; }
+        var at = new Point(card.Left - margin, card.Top - margin);
+        if (!Visible) { Show(); fresh = true; }
+        if (fresh || alpha != shownAlpha) { Native.ShowLayered(Handle, image!, at, alpha); shownAlpha = alpha; }
+        if (TopMost != card.TopMost) TopMost = card.TopMost;
+        Native.SetWindowPos(Handle, card.Handle, at.X, at.Y, 0, 0, 0x0001 | 0x0010); // right under the card: SWP_NOSIZE | SWP_NOACTIVATE
+    }
+
+    // A shape's shadow, black with alpha: blurred and a little lower, a darker rim close around it, none under the shape
+    // itself (the card can be made half see-through). With the margin it needs on each side.
+    public static (Bitmap image, int margin) Of(Bitmap shape, int clear, float s)
+    {
+        int r = Math.Max(1, (int)Math.Round(4 * s)), drop = (int)Math.Round(5 * s), m = 3 * r + drop + 1;
+        int w = shape.Width + 2 * m, h = shape.Height + 2 * m;
+        var px = new int[shape.Width * shape.Height];
+        var data = shape.LockBits(new Rectangle(0, 0, shape.Width, shape.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        Marshal.Copy(data.Scan0, px, 0, px.Length);
+        shape.UnlockBits(data);
+        byte[] inside = new byte[w * h], lower = new byte[w * h];
+        for (int y = 0; y < shape.Height; y++)
+            for (int x = 0; x < shape.Width; x++)
+                if (px[y * shape.Width + x] != clear) { inside[(y + m) * w + x + m] = 255; lower[(y + m + drop) * w + x + m] = 255; }
+        byte[] soft = Blur(lower, w, h, r), rim = Blur(inside, w, h, Math.Max(1, (int)Math.Round(s)));
+        var argb = new int[w * h];
+        for (int i = 0; i < argb.Length; i++) argb[i] = Math.Max(soft[i] * 70, rim[i] * 85) / 100 * (255 - inside[i]) / 255 << 24;
+        var image = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        var to = image.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        Marshal.Copy(argb, 0, to.Scan0, argb.Length);
+        image.UnlockBits(to);
+        return (image, m);
+    }
+
+    // Three box blurs of radius r across, then down: near enough a Gaussian of σ ≈ r.
+    static byte[] Blur(byte[] a, int w, int h, int r)
+    {
+        byte[] x = (byte[])a.Clone(), t = new byte[a.Length];
+        for (int pass = 0; pass < 3; pass++) { Box(x, t, h, w, r, 1, w); Box(t, x, w, h, r, w, 1); }
+        return x;
+    }
+
+    // One box blur along `lines` lines of `n` pixels, `step` apart within a line, the lines `stride` apart.
+    static void Box(byte[] src, byte[] dst, int lines, int n, int r, int step, int stride)
+    {
+        for (int line = 0; line < lines; line++)
+        {
+            int start = line * stride, sum = 0;
+            int At(int k) => src[start + Math.Clamp(k, 0, n - 1) * step];
+            for (int k = -r; k <= r; k++) sum += At(k);
+            for (int k = 0; k < n; k++)
+            {
+                dst[start + k * step] = (byte)(sum / (2 * r + 1));
+                sum += At(k + r + 1) - At(k - r);
+            }
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        image?.Dispose();
+        base.OnFormClosed(e);
+    }
+}
+
 // A chat row's state mark, drawn as vector shapes (no Blizzard art). Warcraft look: a gold quest-giver "!" (needs you),
 // a gold "?" (finished since you last looked), a pickaxe (working). Plain look: an orange or blue disc with "!" or "?".
 static class Marks
@@ -2391,16 +2500,17 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] struct Pt { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct Sz { public int Cx, Cy; }
     [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op, Flags, Alpha, Format; }
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(nint window, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(nint window, nint dst, ref Pt at, ref Sz size, nint src, ref Pt from, int key, ref Blend blend, int flags);
 
     // Makes a 32-bit image a layered window's whole content at the given screen position, keeping its alpha per pixel.
-    public static bool ShowLayered(nint window, Bitmap image, Point at)
+    public static bool ShowLayered(nint window, Bitmap image, Point at, byte alpha = 255)
     {
         nint screen = GetDC(0), memory = CreateCompatibleDC(screen), bitmap = image.GetHbitmap(Color.FromArgb(0)), old = SelectObject(memory, bitmap);
         try
         {
             var (pos, size, from) = (new Pt { X = at.X, Y = at.Y }, new Sz { Cx = image.Width, Cy = image.Height }, new Pt());
-            var blend = new Blend { Alpha = 255, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA
+            var blend = new Blend { Alpha = alpha, Format = 1 }; // AC_SRC_OVER, AC_SRC_ALPHA; the whole of it as see-through as asked
             return UpdateLayeredWindow(window, screen, ref pos, ref size, memory, ref from, 0, ref blend, 2); // ULW_ALPHA
         }
         finally { SelectObject(memory, old); DeleteObject(bitmap); DeleteDC(memory); ReleaseDC(0, screen); }
@@ -2571,6 +2681,16 @@ static class SelfTest
         Check(WidgetForm.VoiceForChanges([C("a", "failed"), C("b", "blocked")], seen) == null, "no change, no line");
         Check(parsed[0].SessionId == "" && Chats.ReadContext(parsed[0] with { SessionId = @"..\..\x" }) == null, "context file name must be a plain id");
         Check(Chats.Tooltip(parsed[0] with { Context = 85 }).Contains("context 85% (nearly full") && Chats.Tooltip(parsed[1]).Contains("no data yet"), "chat popup text");
+
+        {
+            var key = Color.FromArgb(255, 0, 255);
+            using var shape = new Bitmap(40, 30, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(shape)) { g.Clear(key); g.FillRectangle(Brushes.Gray, 10, 10, 20, 10); }
+            var (shade, m) = CardShadow.Of(shape, key.ToArgb(), 1);
+            int A(int x, int y) => shade.GetPixel(x + m, y + m).A;
+            Check(A(20, 15) == 0 && A(20, 21) > A(20, 8) && A(20, 8) > 0 && A(-m, -m) == 0, "the card's shadow: none under it, darker below than above, none far off");
+            shade.Dispose();
+        }
 
         var report = failures.Count == 0 ? "selftest ok\n" : $"selftest FAILED: {string.Join(", ", failures)}\n";
         using var stdout = Console.OpenStandardOutput(); // WinExe has no console; this still works when piped
