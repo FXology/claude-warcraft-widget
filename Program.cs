@@ -742,9 +742,20 @@ static class Chats
         // Only background chats can be opened with `claude attach`. The id goes on a command line, so it must be plain.
         return [.. doc.RootElement.EnumerateArray()
             .Where(s => Str(s, "kind") == "background")
-            .Select(s => new Chat(Str(s, "id"), ShortName(Str(s, "name")), Str(s, "state"), Str(s, "cwd"), Str(s, "sessionId")))
+            .Select(s => new Chat(Str(s, "id"), ShortName(Str(s, "name")), LiveState(Str(s, "state"), Str(s, "status")), Str(s, "cwd"), Str(s, "sessionId")))
             .Where(c => c.Id.Length > 0 && c.Id.All(char.IsAsciiLetterOrDigit))];
     }
+
+    // What a chat is doing now. "state" is its job's last recorded one and goes stale: a chat reopened, or a turn ended by
+    // a usage limit, can stay "working" while it sits idle at its prompt. A chat whose process is running also has a live
+    // "status" (busy, waiting for you, idle), and that wins. The same as WOW Claude Terminal reads it.
+    public static string LiveState(string state, string status) => status switch
+    {
+        "busy" => "working",
+        "waiting" => "blocked",
+        "idle" when state is "working" or "running" => "done",
+        _ => state,
+    };
 
     // An unnamed chat is named after its first prompt, which can be a whole pasted log (GDI+ can't draw ~40k chars).
     // Emoji go too: GDI+ draws them as empty boxes.
@@ -2608,6 +2619,14 @@ static class SelfTest
              {"id":"ff66","kind":"background","name":"{{new string('y', 300)}}","state":"working"}]
             """);
         Check(pasted[0].Name == "first line" && pasted[1].Name.Length == 121, "a pasted-log name is cut to one short line");
+        var live = Chats.Parse("""
+            [{"id":"a1","kind":"background","state":"working","status":"idle","pid":1},
+             {"id":"a2","kind":"background","state":"done","status":"busy","pid":2},
+             {"id":"a3","kind":"background","state":"working","status":"waiting","pid":3},
+             {"id":"a4","kind":"background","state":"blocked","status":"idle","pid":4},
+             {"id":"a5","kind":"background","state":"working"}]
+            """);
+        Check(live.Select(c => c.State).SequenceEqual(["done", "working", "blocked", "blocked", "working"]), "a running chat's live status wins over its stale state");
         var first = parsed.Select(c => c with { UpdatedAt = "t0" }).ToList();
         var lastSeen = first.ToDictionary(c => c.Id, c => c.UpdatedAt); // the first list: all seen
         Check(Chats.Visible(first, lastSeen).Select(c => c.Id).SequenceEqual(["bb22", "aa11"]), "hides finished chats you've seen, needs-input first");
