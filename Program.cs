@@ -152,7 +152,7 @@ static class Theme
     public static Color Gold => Pick(Color.FromArgb(255, 206, 50), Fg);     // titles and highlights
     public static Color Bronze => Pick(Color.FromArgb(132, 100, 52), Track); // trim
 
-    // How full a limit is, in three steps, the same as the WOW Claude Terminal app's: green under 60 %, orange from 60 %, red
+    // How full a limit is, in three steps, the same as Fantasy Terminal's: green under 60 %, orange from 60 %, red
     // from 85 %. The Warcraft look in the game's quality colors (its bars shade them, light on top and dark below, as the
     // terminal's do), the plain look in the terminal's signal colors. tests/colors.test.mjs there checks they match.
     public static readonly string[] WarcraftLevels = ["#1eb300", "#d86a00", "#c4141e"];
@@ -201,7 +201,7 @@ sealed class Settings
     public bool WarnHigh { get; set; } = true;
     public bool Voices { get; set; } = true; // orc peon lines for chat and widget events
     public bool Warcraft { get; set; } = true; // the Warcraft III look; off is the plain dark card
-    public bool OpenInTerminal { get; set; } = true; // chats open in WOW Claude Terminal when it's installed
+    public bool OpenInTerminal { get; set; } = true; // chats open in Fantasy Terminal when it's installed
     public double Zoom { get; set; } = 1; // the card's size, set by dragging its corner grip
     public double ExtraWidth { get; set; } // added width (unscaled px), set by dragging the card's right edge
     public bool AskedForExtras { get; set; } // the Warcraft sounds and cursor popup has been shown once
@@ -618,13 +618,13 @@ static class Installer
         {
             var settings = File.Exists(SettingsPath) ? File.ReadAllText(SettingsPath) : null;
             var (json, replaced) = WithStatusLine(settings, StatusCommand(Exe));
-            var ask = "Install the Claude usage widget?\n\n" +
+            var ask = "Install Fantasy Widget for Claude Code?\n\n" +
                 $"• Into {Dir}\n" +
                 "• Claude Code's status line will hand it your usage" +
                 (replaced != null ? $", replacing your current one ({replaced}). Your settings are backed up first." : ".") + "\n" +
                 "• It starts with Windows (switch that off in its menu).\n\n" +
                 "Needs Claude Code on a Pro or Max plan.";
-            if (MessageBox.Show(ask, "Claude usage widget", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return 0;
+            if (MessageBox.Show(ask, "Fantasy Widget for Claude Code", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return 0;
 
             Directory.CreateDirectory(Dir);
             // An installed copy may be running: Windows won't overwrite it but will rename it, and it restarts into the new one.
@@ -648,12 +648,12 @@ static class Installer
             File.WriteAllText(SettingsPath, json);
             Startup.Set(true, Exe);
             Process.Start(Exe); // exits at once if a copy already runs; that one restarts into the new exe by itself
-            MessageBox.Show("Installed and running. Your numbers appear after Claude Code's next reply.", "Claude usage widget");
+            MessageBox.Show("Installed and running. Your numbers appear after Claude Code's next reply.", "Fantasy Widget for Claude Code");
             return 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or Win32Exception)
         {
-            MessageBox.Show($"Couldn't install: {e.Message}", "Claude usage widget", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show($"Couldn't install: {e.Message}", "Fantasy Widget for Claude Code", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -748,7 +748,7 @@ static class Chats
 
     // What a chat is doing now. "state" is its job's last recorded one and goes stale: a chat reopened, or a turn ended by
     // a usage limit, can stay "working" while it sits idle at its prompt. A chat whose process is running also has a live
-    // "status" (busy, waiting for you, idle), and that wins. The same as WOW Claude Terminal reads it.
+    // "status" (busy, waiting for you, idle), and that wins. The same as Fantasy Terminal reads it.
     public static string LiveState(string state, string status) => status switch
     {
         "busy" => "working",
@@ -815,7 +815,7 @@ static class Chats
         [.. all.Where(c => !IsOver(c) || Unread(c, seen)).OrderBy(c => c.State switch { "blocked" => 0, "done" => 1, "working" or "running" => 3, _ => 2 })
             .ThenByDescending(c => c.UpdatedAt, StringComparer.Ordinal)]; // latest activity first: long-forgotten chats sink
 
-    // The states' colors, per look, as the WOW Claude Terminal app draws them: the game's item-quality colors in the Warcraft
+    // The states' colors, per look, as Fantasy Terminal draws them: the game's item-quality colors in the Warcraft
     // look (legendary, red, uncommon, rare), saturated signal colors in the plain one.
     public static readonly string[] WarcraftStates = ["#ff8000", "#ff3b2f", "#1eff00", "#2c95ff"];
     public static readonly string[] PlainStates = ["#ff6a1a", "#ff3b4e", "#2bd45b", "#3b82ff"];
@@ -831,7 +831,7 @@ static class Chats
 
     // The chat's window brought forward if one is already attached to it (opened by the widget or by hand); otherwise
     // a new PowerShell window in the chat's folder, attached to the chat, which stays open after you detach.
-    // In WOW Claude Terminal when it's installed and chosen: a wow-claude-terminal: link, which it registers each time it
+    // In Fantasy Terminal when it's installed and chosen: a wow-claude-terminal: link, which it registers each time it
     // runs (its one window shows the chat, wherever it's installed). Otherwise as before: the chat's window brought
     // forward if one is attached to it, or a new PowerShell window.
     public static void Open(Chat c, bool inTerminal)
@@ -844,7 +844,7 @@ static class Chats
 
     public static string Link(string id) => $"wow-claude-terminal://chat/{id}";
 
-    // WOW Claude Terminal's exe if it's installed: its link scheme registered, pointing at an exe that's there; else null.
+    // Fantasy Terminal's exe if it's installed: its link scheme registered, pointing at an exe that's there; else null.
     public static string? WowTerminal()
     {
         using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Classes\wow-claude-terminal\shell\open\command");
@@ -884,7 +884,7 @@ static class Chats
 sealed class WidgetForm : Form
 {
     readonly Settings settings = Settings.Load();
-    readonly NotifyIcon tray = new() { Text = "Claude usage" };
+    readonly NotifyIcon tray = new() { Text = "Fantasy Widget" };
     readonly System.Windows.Forms.Timer timer = new() { Interval = 1000 };
     readonly System.Windows.Forms.Timer pulseTimer = new() { Interval = 40 }; // animates the pulse and the marks; runs only while something moves
     readonly List<Action> menuRefreshers = []; // re-sync every check mark when a menu opens
@@ -954,7 +954,7 @@ sealed class WidgetForm : Form
 
     public static bool Crossed(double before, double now) => new[] { 80, 95 }.Any(t => before < t && now >= t);
 
-    void Warn(string text) => tray.ShowBalloonTip(5000, "Claude usage", text.Length > 200 ? text[..200] + "…" : text, ToolTipIcon.Warning);
+    void Warn(string text) => tray.ShowBalloonTip(5000, "Fantasy Widget", text.Length > 200 ? text[..200] + "…" : text, ToolTipIcon.Warning);
 
     // Height of the usage part in unscaled pixels; the chats panel goes below it.
     float BodyHeight => settings.Compact ? Top0 + 26 * Math.Max(1, Rows().Count) + 1 : Top0 + 42 + 44 * Math.Max(1, Rows().Count);
@@ -974,7 +974,7 @@ sealed class WidgetForm : Form
     static readonly string[] Groups = ["Needs you", "Finished", "Working", "Other"];
     float RowsHeight => panelRows.Sum(r => r.Chat == null ? HeaderHeight : RowHeight);
     string GroupOf(Chats.Chat c) => c.State == "blocked" ? "Needs you" : Chats.Unread(c, settings.Seen) ? "Finished" : c.State is "working" or "running" ? "Working" : "Other";
-    // A project's colour, as the WOW Claude Terminal app gives it, so a project matches in both: its palettes (the same order
+    // A project's colour, as Fantasy Terminal gives it, so a project matches in both: its palettes (the same order
     // in both looks: orange, blue, green, yellow, pink, teal, violet, khaki, red, cyan), the same pick from its folder, and
     // the color picked for it there (the app saves them to project-colors.json beside usage.json).
     public static readonly string[] WarcraftProjectColors = ["#ff7c0a", "#2a8cff", "#aad372", "#fff468", "#f48cba", "#00ff98", "#b04dff", "#c69b6d", "#e8364f", "#3fc7eb"];
@@ -995,7 +995,7 @@ sealed class WidgetForm : Form
         return ColorTranslator.FromHtml(palette[h % (uint)palette.Length]);
     }
 
-    // The colors picked in the WOW Claude Terminal app, by folder; read again when the file changes.
+    // The colors picked in Fantasy Terminal, by folder; read again when the file changes.
     static Dictionary<string, string> picks = [];
     static DateTime picksAt;
     static IReadOnlyDictionary<string, string> PickedColors()
@@ -1101,7 +1101,7 @@ sealed class WidgetForm : Form
         settings.AskedForExtras = true; // first: the 1 s timer keeps ticking while the box is open
         settings.Save();
         var answer = MessageBox.Show(this,
-            "The Warcraft look can use the orc voice lines and the orc gauntlet cursor from Warcraft III.\n\n" +
+            "The fantasy look can use the orc voice lines and the orc gauntlet cursor from Warcraft III.\n\n" +
             "They are © Blizzard Entertainment. They are not part of this widget and not official Blizzard downloads: " +
             "they come from community projects on GitHub (peon-ping for the voices, warcraftcn/ui for the cursor), " +
             "and each file is checked against a known fingerprint.\n\n" +
@@ -1112,7 +1112,7 @@ sealed class WidgetForm : Form
         bool done = await Sound.FetchExtras();
         Art.ReloadCursor();
         ApplyStyle();
-        if (done) tray.ShowBalloonTip(4000, "Claude usage", "Warcraft sounds and cursor are ready.", ToolTipIcon.Info);
+        if (done) tray.ShowBalloonTip(4000, "Fantasy Widget", "Warcraft sounds and cursor are ready.", ToolTipIcon.Info);
         else Warn("Couldn't download all the Warcraft sounds and cursor (offline?). Try again from the menu later.");
     }
 
@@ -1164,7 +1164,7 @@ sealed class WidgetForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
         Theme.Warcraft = settings.Warcraft;
-        Text = "Claude usage";
+        Text = "Fantasy Widget for Claude Code";
         TopMost = settings.TopMost;
         Opacity = Math.Clamp(settings.Opacity, 0.2, MaxOpacity);
         ApplyLayout();
@@ -1286,7 +1286,7 @@ sealed class WidgetForm : Form
             new ToolStripMenuItem("Stop", null, (_, _) => _ = ChatCommand(chat, "stop")),
             new ToolStripMenuItem("Remove…", null, (_, _) =>
             {
-                if (MessageBox.Show(this, $"Remove “{chat.Name}” from your background chats?", "Claude usage",
+                if (MessageBox.Show(this, $"Remove “{chat.Name}” from your background chats?", "Fantasy Widget",
                         MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) == DialogResult.OK)
                     _ = ChatCommand(chat, "rm");
             }),
@@ -1381,16 +1381,16 @@ sealed class WidgetForm : Form
 
     void RefreshMenu() { foreach (var refresh in menuRefreshers) refresh(); }
 
-    // "Open chats in WOW Claude Terminal": ticked when it's installed and chosen; greyed, saying so, when it isn't installed
+    // "Open chats in Fantasy Terminal": ticked when it's installed and chosen; greyed, saying so, when it isn't installed
     // (checked each time the menu opens: it may have been installed since). Unticked, chats open in a console window.
     ToolStripMenuItem OpenInTerminalItem()
     {
-        var item = Toggle("Open chats in WOW Claude Terminal", () => settings.OpenInTerminal && Chats.WowTerminal() != null, v => settings.OpenInTerminal = v);
+        var item = Toggle("Open chats in Fantasy Terminal", () => settings.OpenInTerminal && Chats.WowTerminal() != null, v => settings.OpenInTerminal = v);
         menuRefreshers.Add(() =>
         {
             bool there = Chats.WowTerminal() != null;
             item.Enabled = there;
-            item.Text = there ? "Open chats in WOW Claude Terminal" : "Open chats in WOW Claude Terminal (not installed)";
+            item.Text = there ? "Open chats in Fantasy Terminal" : "Open chats in Fantasy Terminal (not installed)";
         });
         return item;
     }
@@ -1462,7 +1462,7 @@ sealed class WidgetForm : Form
                 Toggle("Show weekly limit", () => settings.ShowWeek, v => { settings.ShowWeek = v; settings.ShowSession |= !v; }),
                 Toggle("Show chats panel", () => settings.ShowChats, v => { settings.ShowChats = v; chats = []; chatsDirty = true; }),
                 new ToolStripSeparator(),
-                Toggle("Warcraft III look", () => settings.Warcraft, v => { settings.Warcraft = Theme.Warcraft = v; ApplyStyle(); }),
+                Toggle("Fantasy look", () => settings.Warcraft, v => { settings.Warcraft = Theme.Warcraft = v; ApplyStyle(); }),
                 new ToolStripMenuItem("Reset size", null, (_, _) => { settings.Zoom = 1; settings.ExtraWidth = 0; settings.Save(); ApplyLayout(); })),
             Submenu("Alerts",
                 Toggle("Notify when a limit resets", () => settings.NotifyOnReset, v => settings.NotifyOnReset = v),
@@ -1473,7 +1473,7 @@ sealed class WidgetForm : Form
             new ToolStripSeparator(),
             opacity,
             Toggle("Always on top", () => settings.TopMost, v => TopMost = settings.TopMost = v),
-            Toggle("Shadow under the frame (Warcraft look)", () => settings.Shadow, v => { settings.Shadow = v; CastShadow(); }),
+            Toggle("Shadow under the frame (fantasy look)", () => settings.Shadow, v => { settings.Shadow = v; CastShadow(); }),
             Toggle("Lock position", () => settings.Locked, v => settings.Locked = v),
             Toggle("Click-through (turn off from the tray)", () => settings.ClickThrough, SetClickThrough),
             Toggle("Launch at Windows startup", () => Startup.Enabled, v => Startup.Enabled = v),
@@ -1517,7 +1517,7 @@ sealed class WidgetForm : Form
         bool sessionJust = JustReset(sessionWasReset, session), weekJust = JustReset(weekWasReset, week);
         if (sessionJust && settings.CelebrateSession || weekJust && settings.CelebrateWeek) Celebrate(weekly: weekJust && settings.CelebrateWeek);
         if ((sessionJust || weekJust) && settings.NotifyOnReset)
-            tray.ShowBalloonTip(5000, "Claude usage", sessionJust && weekJust ? "5-hour and weekly limits reset"
+            tray.ShowBalloonTip(5000, "Fantasy Widget", sessionJust && weekJust ? "5-hour and weekly limits reset"
                 : sessionJust ? "5-hour limit reset" : "Weekly limit reset", ToolTipIcon.Info);
         (sessionWasReset, weekWasReset) = (session, week);
         foreach (var (label, limit) in new[] { ("5-hour", usage?.Session), ("Weekly", usage?.Week) })
@@ -2658,9 +2658,9 @@ static class SelfTest
         Theme.Warcraft = true;
         Check(Theme.BarFill(10) == Theme.Level(10) && Theme.BarFill(70) == Theme.Level(70) && Theme.BarFill(90) == Theme.Level(90),
             "the Warcraft bar fills in the level's color");
-        Check(Chats.ExeOf("\"C:\\Users\\a b\\WOW Claude Terminal\\wow-claude-terminal.exe\" \"%1\"") == @"C:\Users\a b\WOW Claude Terminal\wow-claude-terminal.exe"
-            && Chats.ExeOf(@"C:\x\app.exe %1") == @"C:\x\app.exe" && Chats.ExeOf(null) == null, "finds WOW Claude Terminal's exe in its registered link");
-        Check(Chats.Link("35be1a30") == "wow-claude-terminal://chat/35be1a30", "the link WOW Claude Terminal opens a chat by");
+        Check(Chats.ExeOf("\"C:\\Users\\a b\\Fantasy Terminal\\fantasy-terminal.exe\" \"%1\"") == @"C:\Users\a b\Fantasy Terminal\fantasy-terminal.exe"
+            && Chats.ExeOf(@"C:\x\app.exe %1") == @"C:\x\app.exe" && Chats.ExeOf(null) == null, "finds Fantasy Terminal's exe in its registered link");
+        Check(Chats.Link("35be1a30") == "wow-claude-terminal://chat/35be1a30", "the link Fantasy Terminal opens a chat by");
         var picked = new Dictionary<string, string> { [@"d:\games\mygame"] = "#f48cba" }; // pink, picked in the WoW look
         Check(WidgetForm.ProjectColor(@"D:\Games\MyGame", true, picked) == ColorTranslator.FromHtml("#f48cba")
             && WidgetForm.ProjectColor(@"D:\Games\MyGame", false, picked) == ColorTranslator.FromHtml("#ff3e8a"), "a color picked in the terminal, in either look");

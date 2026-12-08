@@ -10,6 +10,9 @@
     <SelfContained>false</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <ApplicationIcon>icon.ico</ApplicationIcon>
+    <!-- The name Windows shows (Task Manager, the file's details); the exe, its folders and settings keep the old name -->
+    <Product>Fantasy Widget for Claude Code</Product>
+    <AssemblyTitle>Fantasy Widget for Claude Code</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
     <None Include="confetti.mp3" CopyToOutputDirectory="PreserveNewest" />
