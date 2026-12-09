@@ -1887,7 +1887,7 @@ sealed class WidgetForm : Form
             using var fgBrush = new SolidBrush(Theme.Fg);
             double t = Environment.TickCount64 / 1000.0;
             float lift = animate ? (float)(1 - Math.Cos(t * Math.PI * 2 / 1.6)) * s : 0; // the "!" bobs up 2 px and back every 1.6 s
-            float swing = animate ? (float)(-3 + 13 * Math.Sin(t * Math.PI * 2 / 1.1)) : 0; // the pickaxe swings -16° to +10° every 1.1 s
+            float? dig = animate ? (float)(t / 1.2 % 1) : null; // how far the pickaxe is through its 1.2 s swing; null: it stays still
             using var headerFont = Art.Font(11 * s, bold: true);
             // A group's header: its fold arrow in the marks' column, its name in its colour, its count, and a rule.
             void DrawHeader(PanelRow row, RectangleF box)
@@ -1927,7 +1927,7 @@ sealed class WidgetForm : Form
                 {
                     if (chat.State == "blocked") Marks.Gold(g, "!", markBox, s, lift);
                     else if (unread) Marks.Gold(g, "?", markBox, s, 0); // "?" waits calmly; only "!" moves
-                    else if (chat.State is "working" or "running") Marks.Pickaxe(g, markBox, s, swing);
+                    else if (chat.State is "working" or "running") Marks.Pickaxe(g, markBox, s, dig);
                     else Marks.Dot(g, markBox, s, color);
                 }
                 else if (chat.State == "blocked") Marks.Badge(g, "!", Color.FromArgb(0xf0, 0x88, 0x3e), markBox, s);
@@ -2466,25 +2466,109 @@ static class Marks
         g.FillEllipse(b, box.X + (box.Width - 8 * s) / 2, box.Y + (box.Height - 8 * s) / 2, 8 * s, 8 * s);
     }
 
-    // An iron pick on a wooden handle, tilted and swinging from the grip by swing degrees.
-    public static void Pickaxe(Graphics g, RectangleF box, float s, float swing)
+    // Fantasy Terminal's pickaxe (its SVG, a 16-unit box drawn 18 px), mining as it does there (skin-wow.css,
+    // pick-swing): lifted slowly, a held breath, down hard, kicked back off the rock, and sparks where the point lands.
+    // dig: how far through the 1.2 s swing; null: still, as the terminal's is with animations off.
+    public static void Pickaxe(Graphics g, RectangleF box, float s, float? dig)
     {
-        var state = g.Save();
-        g.TranslateTransform(box.X + 3.5f * s, box.Bottom - 4 * s); // the grip; the swing stays inside the box, which repaints alone
-        g.RotateTransform(32 + swing);
-        g.ScaleTransform(1.08f * s, 1.08f * s);
-        var handle = new RectangleF(-1.5f, -14f, 3f, 14.5f);
-        using (var wood = new LinearGradientBrush(RectangleF.Inflate(handle, 1, 0), Color.FromArgb(0xa0, 0x70, 0x3c), Color.FromArgb(0x6b, 0x43, 0x20), LinearGradientMode.Horizontal))
-            g.FillRectangle(wood, handle);
-        using (var edge = new Pen(Color.FromArgb(230, 10, 6, 3), 0.8f)) g.DrawRectangle(edge, handle.X, handle.Y, handle.Width, handle.Height);
+        float k = 18 * s / 16, ox = box.X + (box.Width - 18 * s) / 2, oy = box.Y + (box.Height - 18 * s) / 2;
+        using var place = new Matrix();
+        place.Translate(ox, oy);
+        place.Scale(k, k);
+        place.RotateAt(dig is { } d ? SwingAt(d) : 0, new PointF(1.92f, 14.4f)); // it turns on the grip, 12% 90% of the icon
+        using var handle = new GraphicsPath();
+        handle.AddPolygon(new PointF[] { new(1.23f, 14.03f), new(9.63f, 5.63f), new(10.76f, 6.76f), new(2.36f, 15.16f) });
         using var head = new GraphicsPath();
-        head.AddBezier(-8f, -10.5f, -4.5f, -17.4f, 4.5f, -17.4f, 8f, -10.5f);
-        head.AddBezier(8f, -10.5f, 4f, -12.4f, -4f, -12.4f, -8f, -10.5f);
+        Quad(head, new(1.5f, 3.5f), new(15, .5f), new(12.5f, 14.5f));
+        Quad(head, new(12.5f, 14.5f), new(12, 3.5f), new(1.5f, 3.5f));
         head.CloseFigure();
-        using (var iron = new LinearGradientBrush(new RectangleF(-8, -17.5f, 16, 7), Color.FromArgb(0xfb, 0xf6, 0xe8), Color.FromArgb(0x8d, 0x87, 0x7c), LinearGradientMode.Vertical))
+        handle.Transform(place);
+        head.Transform(place);
+        // The terminal's outline (drop-shadows): a faint warm glow, a 1 px shadow below, a thin black edge.
+        foreach (var (width, alpha) in new[] { (6f, 22), (4f, 36), (2.5f, 52) })
+            using (var glow = new Pen(Color.FromArgb(alpha, 255, 214, 150), width * s) { LineJoin = LineJoin.Round })
+            { g.DrawPath(glow, handle); g.DrawPath(glow, head); }
+        using (var drop = new Matrix()) using (var shade = new SolidBrush(Color.Black))
+        {
+            drop.Translate(0, s);
+            using var h = (GraphicsPath)handle.Clone(); using var p = (GraphicsPath)head.Clone();
+            h.Transform(drop); p.Transform(drop);
+            g.FillPath(shade, h); g.FillPath(shade, p);
+        }
+        using (var edge = new Pen(Color.FromArgb(220, 0, 0, 0), 1.4f * s) { LineJoin = LineJoin.Round })
+        { g.DrawPath(edge, handle); g.DrawPath(edge, head); }
+        // Light oak and polished iron, the gradients turning with the pick as the terminal's do.
+        using (var wood = new LinearGradientBrush(new PointF(0, 0), new PointF(0, 16), Color.FromArgb(0xd2, 0x9a, 0x58), Color.FromArgb(0x8f, 0x5d, 0x2c)))
+        {
+            wood.Transform = place;
+            g.FillPath(wood, handle);
+        }
+        using (var iron = new LinearGradientBrush(new PointF(0, 0), new PointF(16, 16), Color.White, Color.White)
+        {
+            InterpolationColors = new ColorBlend { Colors = [Color.White, Color.FromArgb(0xe4, 0xde, 0xd0), Color.FromArgb(0xb5, 0xaf, 0xa2)], Positions = [0f, .5f, 1f] },
+        })
+        {
+            iron.Transform = place;
             g.FillPath(iron, head);
-        using (var rim = new Pen(Color.FromArgb(240, 8, 6, 4), 0.9f) { LineJoin = LineJoin.Round }) g.DrawPath(rim, head);
-        g.Restore(state);
+        }
+        if (dig is not { } at) return;
+        foreach (var (from, peak, gone, x, y, flyX, flyY, grow, dots) in Sparks)
+        {
+            float p = at * 100;
+            if (p <= from || p >= gone) continue;
+            bool rising = p < peak;
+            float e = Ease(.25f, .1f, .25f, 1, rising ? (p - from) / (peak - from) : (p - peak) / (gone - peak)); // CSS "ease"
+            float alpha = rising ? e : 1 - e, size = rising ? 1 + (grow - 1) * e : grow + (.5f - grow) * e;
+            float cx = x + (rising ? 0 : flyX * e), cy = y + (rising ? 0 : flyY * e);
+            foreach (var (dx, dy, r, rgb) in dots)
+                using (var spark = new SolidBrush(Color.FromArgb((int)(255 * alpha), Color.FromArgb(rgb))))
+                {
+                    float rr = r * size * s;
+                    g.FillEllipse(spark, ox + (cx + dx * size) * s - rr, oy + (cy + dy * size) * s - rr, 2 * rr, 2 * rr);
+                }
+        }
+    }
+
+    // A quadratic curve (an SVG Q) as the cubic GDI+ draws.
+    static void Quad(GraphicsPath path, PointF a, PointF c, PointF b) =>
+        path.AddBezier(a, new PointF(a.X + 2 * (c.X - a.X) / 3, a.Y + 2 * (c.Y - a.Y) / 3), new PointF(b.X + 2 * (c.X - b.X) / 3, b.Y + 2 * (c.Y - b.Y) / 3), b);
+
+    // pick-swing's keys: when (% of the swing), the angle (°, clockwise), and the easing on to the next key (CSS cubic-bezier).
+    static readonly (float at, float deg, float x1, float y1, float x2, float y2)[] Swing =
+    [
+        (0, 10, .45f, 0, .4f, 1), // on the rock: lifted slowly
+        (54, -26, 0, 0, .58f, 1), // up (ease-out)
+        (62, -29, .75f, 0, 1, .35f), // a held breath, then down hard
+        (70, 12, 0, 0, .58f, 1), // the smash (ease-out)
+        (74, 5, .42f, 0, 1, 1), // the rock kicks it back (ease-in)
+        (79, 10, 0, 0, 1, 1), // and it rests there
+        (100, 10, 0, 0, 1, 1),
+    ];
+
+    // The sparks (spark-left, spark-right): when (%) each flashes in, is brightest and is gone; its centre in the 18 px
+    // icon; how far it flies; its size at the flash; its dots (offset, radius, colour), shrinking to half as they go.
+    static readonly (float from, float peak, float gone, float x, float y, float flyX, float flyY, float grow, (float dx, float dy, float r, int rgb)[] dots)[] Sparks =
+    [
+        (69, 70.5f, 88, 13.8f, 15.3f, -5, -6, 1.3f, [(0, 0, .8f, 0xfffbe6), (-2, .5f, .7f, 0xffd36a), (1, -1.5f, .6f, 0xffe9a8), (-1, -2.5f, .5f, 0xffb030)]),
+        (70, 71.5f, 86, 14.8f, 15.8f, 1.5f, -5, 1.2f, [(0, 0, .8f, 0xfffbe6), (1.5f, .5f, .7f, 0xffc04a), (.5f, -1.5f, .6f, 0xfff3c4)]),
+    ];
+
+    public static float SwingAt(float at)
+    {
+        float p = at * 100;
+        int i = 0;
+        while (i < Swing.Length - 2 && p >= Swing[i + 1].at) i++;
+        var (a, b) = (Swing[i], Swing[i + 1]);
+        return a.deg + (b.deg - a.deg) * Ease(a.x1, a.y1, a.x2, a.y2, (p - a.at) / (b.at - a.at));
+    }
+
+    // CSS cubic-bezier(x1, y1, x2, y2) at progress x: the curve's t for x found by halving, then its y.
+    static float Ease(float x1, float y1, float x2, float y2, float x)
+    {
+        static float B(float a, float b, float t) => 3 * a * t * (1 - t) * (1 - t) + 3 * b * t * t * (1 - t) + t * t * t;
+        float lo = 0, hi = 1;
+        for (int i = 0; i < 24; i++) { float mid = (lo + hi) / 2; if (B(x1, x2, mid) < x) lo = mid; else hi = mid; }
+        return B(y1, y2, (lo + hi) / 2);
     }
 }
 
